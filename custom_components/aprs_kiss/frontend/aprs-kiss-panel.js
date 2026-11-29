@@ -2,7 +2,7 @@
 
 // Everything the panel needs comes from Home Assistant: Leaflet is bundled with
 // the integration, and map tiles come through Home Assistant's tile proxy.
-import { StationMap, MAP_CSS, symbolInfo, repeaterLabel } from './aprs-map.js';
+import { StationMap, MAP_CSS, symbolInfo, repeaterLabel, maxAgeMinutes } from './aprs-map.js';
 
 const LEAFLET_JS = new URL('vendor/leaflet-src.esm.js', import.meta.url).href;
 const LEAFLET_CSS = new URL('vendor/leaflet.css', import.meta.url).href;
@@ -90,6 +90,7 @@ Object.assign(TEXTS.en, {
   filter_road: 'Road incidents only (crashes, work zones, floods…)', filter_weather_short: 'weather', filter_moving_short: 'moving',
   filter_repeater_short: 'repeaters', filter_road_short: 'road incidents',
   objects: 'Show objects (repeaters, events, places…)', objects_off: 'no objects',
+  mapAge: 'Stations heard in the last', mapAgeAll: 'All', tagColors: 'Coloured tags',
   beaconIs: 'Send over the internet too (APRS-IS): my position (button and regular) and messages',
   beaconHint: 'By radio while Transmit is on. With this ticked, your position and messages also go to APRS-IS (when connected); with Transmit off, over the internet only. The position is Home Assistant\'s home (or the USB GPS), visible to everyone on aprs.fi.',
   digi: 'Digipeater', digiMode: 'Repeat packets', digiOff: 'Off', digiFillin: 'Fill-in (WIDE1-1 only)', digiWide: 'Wide (WIDEn-N)', digiHops: 'Most hops a path may ask for', digiAliases: 'Also repeat for (aliases, e.g. RELAY)',
@@ -140,6 +141,7 @@ Object.assign(TEXTS.cs, {
   filter_road: 'Jen dopravní problémy (nehody, práce na silnici, povodně…)', filter_weather_short: 'meteostanice', filter_moving_short: 'pohybující se',
   filter_repeater_short: 'převaděče', filter_road_short: 'dopravní problémy',
   objects: 'Zobrazovat objekty (převaděče, akce, místa…)', objects_off: 'bez objektů',
+  mapAge: 'Stanice slyšené za posledních', mapAgeAll: 'Všechny', tagColors: 'Barevné štítky',
   beaconIs: 'Posílat i přes internet (APRS-IS): moji polohu (tlačítkem i pravidelně) a zprávy',
   beaconHint: 'Rádiem, když je zapnuté vysílání. Se zaškrtnutím jde poloha i zprávy také do APRS-IS (když je připojené); s vypnutým vysíláním jen přes internet. Poloha je domov z Home Assistantu (nebo USB GPS), na aprs.fi ji uvidí každý.',
   digi: 'Digipeater', digiMode: 'Opakovat pakety', digiOff: 'Vypnuto', digiFillin: 'Fill-in (jen WIDE1-1)', digiWide: 'Široký (WIDEn-N)', digiHops: 'Nejvíc skoků, o které si cesta může říct', digiAliases: 'Opakovat i pro (aliasy, např. RELAY)',
@@ -1016,6 +1018,9 @@ class AprsKissPanel extends HTMLElement {
 
   _aprsHeardHtml(heard) {
     const t = this._t;
+    const maxAge = maxAgeMinutes() * 60;  // as on the map (its clock button)
+    const now = Date.now() / 1000;
+    heard = maxAge ? heard.filter((h) => now - (h.last_heard || 0) <= maxAge) : heard;
     return `<table>
       <tr><th>Call</th><th>${t.lastHeard}</th><th class="pos">${t.position}</th><th>${t.comment}</th></tr>
       ${heard.map((h) => `<tr><td>${h.last_rf ? '' : `<span title="${t.viaIs}">🌐 </span>`}${esc(h.call)}${h.gated_by ? `<br><small>iGate ${esc(h.gated_by)}</small>` : ''}</td><td>${time(h.last_heard)}</td>

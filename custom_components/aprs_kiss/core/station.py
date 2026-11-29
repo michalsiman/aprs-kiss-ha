@@ -32,6 +32,7 @@ RETRY_DELAYS = (30, 60, 120, 240)
 MIN_TX_GAP = 3.0
 MAX_TX_PER_10_MIN = 30
 MAX_HEARD = 500
+HEARD_KEEP = 24 * 3600  # stations heard in the last day come back after a restart (an update, the phone)
 IS_COPIES_SECONDS = 60  # copies of one packet through several iGates arrive within this time
 TRACK_SECONDS = 3600  # where each station was in the last hour, kept in memory only (the map's trails)
 TRACK_POINTS = 120
@@ -244,6 +245,27 @@ class Station:
         self.heard[call] = entry
         while len(self.heard) > MAX_HEARD:
             self.heard.popitem(last=False)
+
+    def heard_state(self, now: float | None = None) -> list[dict[str, Any]]:
+        """The stations heard in the last HEARD_KEEP, oldest first, to be saved."""
+        now = time.time() if now is None else now
+        return [e for e in self.heard.values() if now - (e.get("last_heard") or 0) <= HEARD_KEEP]
+
+    def restore_heard(self, entries: list[dict[str, Any]], now: float | None = None) -> int:
+        """Stations saved before the last stop, back in the list (those heard since stay as they are); their
+        trails as they were (the map shows only the last half hour anyway). How many came back."""
+        now = time.time() if now is None else now
+        fresh = sorted((e for e in entries if now - (e.get("last_heard") or 0) <= HEARD_KEEP),
+                       key=lambda e: e.get("last_heard") or 0)
+        back: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        for e in fresh[-MAX_HEARD:]:
+            if e["call"] not in self.heard:
+                e["track"] = [list(p) for p in e.get("track") or () if isinstance(p, (list, tuple)) and len(p) >= 3]
+                back[e["call"]] = e
+        added = len(back)
+        back.update(self.heard)  # heard after the start: newer, last in the order
+        self.heard = back
+        return added
 
     def _handle_message(self, packet: dict[str, Any], now: float, via_is: bool = False) -> None:
         sender = packet["from"]

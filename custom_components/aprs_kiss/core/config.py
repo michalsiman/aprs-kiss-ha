@@ -20,10 +20,10 @@ from .ax25 import Address
 _LOGGER = logging.getLogger(__name__)
 
 APP_NAME = "aprs-kiss"
-VERSION = "1.13.4"
+VERSION = "1.13.5"
 # A beta (a pre-release on GitHub, tag vX.Y.Z-beta): betas take the next patch numbers (1.0.1, 1.0.2 …),
 # the next stable release a higher minor one (1.1.0), so updating always goes up.
-BETA = False
+BETA = True
 VERSION_LABEL = f"{VERSION} beta" if BETA else VERSION
 MIN_BEACON_MINUTES = 10
 
@@ -87,6 +87,7 @@ class Config:
     show_internet: bool = True  # map and station list also show stations seen only on APRS-IS
     monitor_internet: bool = True  # the frame monitor also shows APRS-IS lines ([IS])
     map_muted: bool = False  # map tiles faded, so the station labels stand out
+    map_tag_colors: bool = True  # tags coloured by how a station was heard (ours red, tracked blue); off: all white
     map_trails: bool = False  # the map draws where each moving station went in the last half hour
     map_files: str = ""  # imported offline maps (MBTiles, PMTiles, …), one path per line
     map_imported: bool = True  # offline: the imported map (when there is one) over the bundled one
@@ -108,6 +109,7 @@ class Config:
     stations_sort: str = "time"  # the Stations list: "time" (last heard first), "distance" (nearest first), "call"
     map_count: bool = True  # under the map's buttons: how many stations are on the map
     map_weather: bool = True  # the map's corner shows the temperature from the weather stations around us
+    map_max_age_min: int = 120  # the map and the station list show stations heard in the last … minutes (0 = all)
     map_objects: bool = True  # APRS objects on the map (the filter's "Show objects"); off hides them all
     map_filters: str = ""  # the map shows only these kinds of stations ("weather,moving,road"); empty = all
     map_tools_hidden: bool = False  # the map's button bar folded into one gear button
@@ -343,3 +345,16 @@ def load_state(folder: Path | None = None) -> dict[str, Any]:
 
 def save_state(state: dict[str, Any], folder: Path | None = None) -> None:
     _write_json((folder or data_dir()) / "state.json", state)
+
+
+def load_heard(folder: Path | None = None) -> list[dict[str, Any]]:
+    """The stations heard before the last stop (heard.json; apart from state.json, being saved often)."""
+    data = _read_json((folder or data_dir()) / "heard.json")
+    return [e for e in data if isinstance(e, dict) and e.get("call")] if isinstance(data, list) else []
+
+
+def save_heard(entries: list[dict[str, Any]], folder: Path | None = None) -> None:
+    try:
+        _write_json((folder or data_dir()) / "heard.json", entries)
+    except (OSError, TypeError, ValueError) as err:  # a value JSON cannot hold must not stop the app
+        _LOGGER.warning("Could not save the stations heard: %s", err)

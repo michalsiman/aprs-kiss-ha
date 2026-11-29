@@ -43,7 +43,7 @@ from .tracker import Tracker, course_speed, distance_m
 from .station import _track as station_track
 from . import vara as vara_mod
 from .gps import GpsFix, GpsReader, PushedGps
-from .config import MIN_BEACON_MINUTES, VERSION, Config, data_dir, load_state, save_state
+from .config import MIN_BEACON_MINUTES, VERSION, Config, data_dir, load_heard, load_state, save_heard, save_state
 from .connection import KissConnection, TncSettings
 from .parser import parse
 from .session import CONNECT_ATTEMPTS, CONNECTED, DISCONNECTED, Session
@@ -67,6 +67,7 @@ CHAT_DUPLICATE_SECONDS = 30
 # A station counts as local (for gating internet messages to RF) if heard on RF this recently.
 LOCAL_SECONDS = 1800
 SAVE_DELAY = 5.0
+HEARD_SAVE_SECONDS = 300  # the stations heard are saved this often (and at the stop)
 # First character of an APRS information field (APRS 1.0.1, data type identifiers).
 APRS_TYPES = set("!=/@;)`':>?<$_{}*#")
 # Packet chat is text meant for people: frames to these, or to our own callsign. Automatic
@@ -537,11 +538,14 @@ class Engine:
             self.thursday_cq = float(stored.get("thursday_cq", 0) or 0)
             self.board.load(stored.get("bulletins"))
             self.objects.load(stored.get("objects"))
+            # the stations heard in the last day, back on the map after a restart or an update
+            self.station.restore_heard(await asyncio.to_thread(load_heard, self._folder))
             self.objects.resume(time.time())
             for e in self.objects.live():
                 self._note_object(e, "is")
             self._loaded = True
         self.running = True
+        self._spawn(self._heard_save_loop())
         if not self.config.configured:
             self._on_update()
             return  # nothing to connect to before the callsign is set
@@ -625,6 +629,7 @@ class Engine:
         await self.connection.stop()
         await direwolf.MODEM.stop()  # after the link: nothing restarts it then; nothing when it does not run
         await self.save()
+        await self.save_heard()
 
     async def reconfigure(self, config: Config) -> None:
         """Apply new settings: stop, rebuild, start again. History and the Transmit switch stay."""
@@ -635,6 +640,14 @@ class Engine:
         self._build(tx_enabled=tx)
         self.station.heard = heard  # the stations heard stay on the map and in the list
         await self.start()
+
+    async def save_heard(self) -> None:
+        await asyncio.to_thread(save_heard, self.station.heard_state(), self._folder)
+
+    async def _heard_save_loop(self) -> None:
+        while True:
+            await asyncio.sleep(HEARD_SAVE_SECONDS)
+            await self.save_heard()
 
     async def save(self) -> None:
         if self._save_handle:

@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.7.0] - 2026-11-29
+
+- **Stations heard are remembered** over a restart of Home Assistant or an update (those heard in the last day,
+  in /config/aprs_kiss/heard.json, saved every 5 minutes and at the stop).
+- **How old the stations shown may be** (a clock button on the map's bar): heard in the last 30 min, 1, 2, 6 or
+  24 h, or all – 2 h at first, remembered; the heard stations table follows it.
+- **The tag says how a station was heard** in the last hour: green by radio only, light green by radio and from
+  the internet, white from the internet only; your own station's tag is red and a tracked callsign's blue, both with white letters. *Coloured tags* in
+  the map's layer menu switches it off.
+- Core synced with the app's 1.13.5 beta.
+
 ## [0.6.1] - 2026-11-29
 
 - **Map filter: Show objects** (ticked at first) instead of 0.6.0's "objects only": untick it and all APRS objects

@@ -105,6 +105,20 @@ export function temperatureLabel(e, cs) {
 
 export const FILTERS = ['weather', 'moving', 'repeater', 'road'];
 
+// how a station was heard in the last hour, for its tag's background (legend.py heard_via): radio only green,
+// radio and internet light green, internet only white; quiet for an hour: as it was last heard
+const VIA_SECONDS = 3600;
+export function heardVia(h, now) {
+  let rf = now - (h.last_rf || 0) <= VIA_SECONDS;
+  let net = now - (h.last_is || 0) <= VIA_SECONDS;
+  if (!rf && !net) { rf = !!h.last_rf && (h.last_rf || 0) >= (h.last_is || 0); net = !rf; }
+  return rf && net ? 'both' : rf ? 'rf' : 'is';
+}
+
+// how old the stations shown may be (minutes, 0 = all), remembered with the map's other choices
+export const AGES = [30, 60, 120, 360, 1440, 0];
+export function maxAgeMinutes() { const m = readPrefs().maxAge; return Number.isFinite(m) ? m : 120; }
+
 function shown(e, kinds, now, objects = true) {
   if (!objects && e.object_of) return false;  // APRS objects hidden altogether, whatever the kinds
   if (!kinds.size) return true;
@@ -263,6 +277,7 @@ const ICON = {
   layers: 'M12,16L19.36,10.27L21,9L12,2L3,9L4.63,10.27M12,18.54L4.62,12.81L3,14.07L12,21.07L21,14.07L19.37,12.8L12,18.54Z',
   filter: 'M14,12V19.88C14.04,20.18 13.94,20.5 13.71,20.71C13.32,21.1 12.69,21.1 12.3,20.71L10.29,18.7C10.06,18.47 9.96,18.16 10,17.87V12H9.97L4.21,4.62C3.87,4.19 3.95,3.56 4.38,3.22C4.57,3.08 4.78,3 5,3V3H19V3C19.22,3 19.43,3.08 19.62,3.22C20.05,3.56 20.13,4.19 19.79,4.62L14.03,12H14Z',
   trails: 'M3.5,18.5L9.5,12.5L13.5,16.5L22,6.92L20.59,5.5L13.5,13.5L9.5,9.5L2,17L3.5,18.5Z',
+  age: 'M13.5,8H12V13L16.28,15.54L17,14.33L13.5,12.25V8M13,3A9,9 0 0,0 4,12H1L4.96,16.03L9,12H6A7,7 0 0,1 13,5A7,7 0 0,1 20,12A7,7 0 0,1 13,19C11.07,19 9.32,18.21 8.06,16.94L6.64,18.36C8.27,20 10.5,21 13,21A9,9 0 0,0 22,12A9,9 0 0,0 13,3',
   earth: 'M17.9,17.39C17.64,16.59 16.89,16 16,16H15V13A1,1 0 0,0 14,12H8V10H10A1,1 0 0,0 11,9V7H13A2,2 0 0,0 15,5V4.59C17.93,5.77 20,8.64 20,12C20,14.08 19.2,15.97 17.9,17.39M11,19.93C7.05,19.44 4,16.08 4,12C4,11.38 4.08,10.78 4.21,10.21L9,15V16A2,2 0 0,0 11,18M12,2A10,10 0 0,0 2,12A10,10 0 0,0 12,22A10,10 0 0,0 22,12A10,10 0 0,0 12,2Z',
 };
 const svg = (d) => `<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="${d}"/></svg>`;
@@ -282,7 +297,7 @@ export class StationMap {
     this.L = L;
     this.el = el;
     this.opts = opts;
-    this.prefs = { source: 'auto', filters: [], trails: false, internet: true, objects: true, ...readPrefs() };
+    this.prefs = { source: 'auto', filters: [], trails: false, internet: true, objects: true, maxAge: 120, ...readPrefs() };
     this.prefs.filters = (this.prefs.filters || []).filter((f) => FILTERS.includes(f));  // 0.6.0's 'object' kind is gone
     const map = this.map = L.map(el, { zoomControl: true, attributionControl: true, minZoom: 3 });
     this.base = L.layerGroup().addTo(map);
@@ -352,12 +367,13 @@ export class StationMap {
     for (const h of this.data.heard) {
       if (h.latitude == null || h.longitude == null) continue;
       if (!h.last_rf && !this.prefs.internet) continue;
+      if (this.prefs.maxAge && now - (h.last_heard || 0) > this.prefs.maxAge * 60) continue;
       if (!shown(h, kinds, now, this.prefs.objects !== false)) continue;
       const color = this.data.tracked.has((h.call || '').toUpperCase()) ? COLORS.tracked : h.last_rf ? COLORS.rf : COLORS.is;
-      wanted.push({ h, lat: h.latitude, lon: h.longitude, color, label: h.call, freq: repeaterLabel(h) || temperatureLabel(h, this.opts.cs), symbol: [h.symbol_table, h.symbol] });
+      wanted.push({ h, lat: h.latitude, lon: h.longitude, color, via: this.prefs.tagColors === false ? 'none' : color === COLORS.tracked ? 'tr' : heardVia(h, now), label: h.call, freq: repeaterLabel(h) || temperatureLabel(h, this.opts.cs), symbol: [h.symbol_table, h.symbol] });
     }
     const me = this.data.me;
-    if (me && me.lat != null) wanted.push({ me: true, lat: me.lat, lon: me.lon, color: COLORS.me, label: me.call, symbol: [me.symbol?.[0], me.symbol?.[1]] });
+    if (me && me.lat != null) wanted.push({ me: true, lat: me.lat, lon: me.lon, color: COLORS.me, via: this.prefs.tagColors === false ? 'none' : 'me', label: me.call, symbol: [me.symbol?.[0], me.symbol?.[1]] });
     const px = wanted.map((w) => { const p = map.project([w.lat, w.lon], zoom); return [p.x, p.y]; });
     const fixed = me && me.lat != null ? wanted.length - 1 : null;
     const at = spread(px, zoom, fixed);
@@ -370,7 +386,7 @@ export class StationMap {
       const pos = moved ? map.unproject(L.point(at[i][0], at[i][1]), zoom) : L.latLng(w.lat, w.lon);
       const [pic] = symbolInfo(w.symbol[0], w.symbol[1], this.opts.cs);
       const bandClass = w.freq && w.freq.endsWith('°C') ? 'wx' : w.freq && w.freq.includes('70 cm') ? 'b70' : w.freq && w.freq.includes('2 m') ? 'b2' : 'bx';
-      const html = `<div class="st"><div class="disc">${pic}</div><div class="tag ${w.color}">${esc(w.label)}${w.freq ? `<div class="fq ${bandClass}">${esc(w.freq)}</div>` : ''}</div></div>`;
+      const html = `<div class="st"><div class="disc">${pic}</div><div class="tag ${w.color} v-${w.via}">${esc(w.label)}${w.freq ? `<div class="fq ${bandClass}">${esc(w.freq)}</div>` : ''}</div></div>`;
       const marker = L.marker(pos, { icon: L.divIcon({ className: 'stm', html, iconSize: [130, 64], iconAnchor: [65, 15] }),
         zIndexOffset: w.me ? 1000 : 0, keyboard: false });
       if (w.h) marker.bindPopup(() => this.opts.popup(w.h), { className: 'aprs-pop', maxWidth: 230, maxHeight: 150, autoPanPaddingTopLeft: [52, 10] });
@@ -409,12 +425,14 @@ export class StationMap {
       this._bar = new Bar({ position: 'topright' }).addTo(this.map);
     }
     const bar = this._bar.getContainer();
+    const ageText = (m) => (!m ? t.mapAgeAll : m < 60 ? `${m} min` : `${m / 60} h`);
     const kinds = new Set(this.prefs.filters);
     const objects = this.prefs.objects !== false;
     const filterNames = [...[...kinds].map((k) => t['filter_' + k + '_short']), ...(objects ? [] : [t.objects_off])];
     bar.innerHTML = `
       <button class="b-src ${this.current && this.current !== 'online' ? 'on' : ''}" title="${esc(t.mapSource)}">${svg(ICON.layers)}</button>
       <button class="b-flt ${filterNames.length ? 'on' : ''}" title="${esc(filterNames.length ? t.filterOn + ': ' + filterNames.join(', ') : t.filter)}">${svg(ICON.filter)}</button>
+      <button class="b-age ${this.prefs.maxAge ? 'on' : ''}" title="${esc(t.mapAge + ': ' + ageText(this.prefs.maxAge))}">${svg(ICON.age)}</button>
       <button class="b-trl ${this.prefs.trails ? 'on' : ''}" title="${esc(t.trails)}">${svg(ICON.trails)}</button>
       <button class="b-net ${this.prefs.internet ? 'on' : ''}" title="${esc(t.showIs)}">${svg(ICON.earth)}</button>
       <div class="mapmenu" hidden></div>`;
@@ -428,8 +446,13 @@ export class StationMap {
     bar.querySelector('.b-src').addEventListener('click', async () => {
       const imported = await this.opts.maps();
       const item = (k, label, disabled = false) => `<button data-k="${k}" ${disabled ? 'disabled' : ''} class="${this.prefs.source === k ? 'on' : ''}">${label}</button>`;
-      open(`<div class="mhead">${esc(t.mapSource)}</div>` + item('auto', short(t.mapAuto)) + item('online', short(t.mapOnline)) + item('imported', short(imported.length ? t.mapImported : t.mapNoImported), !imported.length) + item('basic', short(t.mapBasic)),
-        async (k) => { this.prefs.source = k; this.savePrefs(); menu.hidden = true; await this.setBase(); });
+      const coloured = this.prefs.tagColors !== false;
+      const tags = `<button data-k="!tags" class="${coloured ? 'on' : ''}">${coloured ? '☑' : '☐'} ${esc(t.tagColors)}</button>`;
+      open(`<div class="mhead">${esc(t.mapSource)}</div>` + item('auto', short(t.mapAuto)) + item('online', short(t.mapOnline)) + item('imported', short(imported.length ? t.mapImported : t.mapNoImported), !imported.length) + item('basic', short(t.mapBasic)) + tags,
+        async (k) => {
+          if (k === '!tags') { this.prefs.tagColors = !coloured; this.savePrefs(); menu.hidden = true; this.draw(); return; }
+          this.prefs.source = k; this.savePrefs(); menu.hidden = true; await this.setBase();
+        });
     });
     bar.querySelector('.b-flt').addEventListener('click', () => {
       const item = (k) => `<button data-k="${k}" class="${kinds.has(k) ? 'on' : ''}" title="${esc(t['filter_' + k])}">${kinds.has(k) ? '☑' : '☐'} ${esc(short(t['filter_' + k]))}</button>`;
@@ -442,6 +465,17 @@ export class StationMap {
         this.savePrefs();
         this._toolbar();
         this.draw();
+      });
+    });
+    bar.querySelector('.b-age').addEventListener('click', () => {
+      const item = (m) => `<button data-k="${m}" class="${this.prefs.maxAge === m ? 'on' : ''}">${this.prefs.maxAge === m ? '●' : '○'} ${esc(ageText(m))}</button>`;
+      open(`<div class="mhead">${esc(t.mapAge)}</div>` + AGES.map(item).join(''), (k) => {
+        this.prefs.maxAge = Number(k);
+        this.savePrefs();
+        menu.hidden = true;
+        this._toolbar();
+        this.draw();
+        if (this.opts.onAge) this.opts.onAge();
       });
     });
     bar.querySelector('.b-trl').addEventListener('click', () => { this.prefs.trails = !this.prefs.trails; this.savePrefs(); this._toolbar(); this.draw(); });
@@ -461,6 +495,9 @@ export const MAP_CSS = `
                box-shadow: 0 1px 3px rgba(0,0,0,.25); display: flex; align-items: center; justify-content: center; font-size: 18px; line-height: 1; pointer-events: auto; cursor: pointer; }
   .stm .tag { margin-top: 1px; padding: 1px 5px; border-radius: 6px; background: rgba(255,255,255,.92); border: .8px solid rgba(0,0,0,.18);
               box-shadow: 0 1px 3px rgba(0,0,0,.25); font: 600 11px/1.3 Roboto, sans-serif; white-space: nowrap; text-align: center; pointer-events: auto; cursor: pointer; }
+  .stm .tag.v-rf { background: rgba(185,224,187,.92); } .stm .tag.v-both { background: rgba(219,239,220,.92); }
+  .stm .tag.v-me { background: #D32F2F; color: #fff !important; }
+  .stm .tag.v-tr { background: #1565C0; color: #fff !important; }
   .stm .tag.c-rf { color: #1565C0; } .stm .tag.c-is { color: #546E7A; } .stm .tag.c-tr { color: #E65100; } .stm .tag.c-me { color: #C62828; font-weight: 700; }
   .stm .fq { font-size: 10px; font-weight: 700; } .stm .fq.b2 { color: #2E7D32; } .stm .fq.b70 { color: #C2185B; } .stm .fq.bx { color: #5D4037; } .stm .fq.wx { color: #0277BD; }
   .place { background: none; border: none; text-align: center; color: #455A64; font: 10px/1.1 Roboto, sans-serif; white-space: nowrap; pointer-events: none; }
