@@ -1,6 +1,6 @@
 """Who hears us: our own packets sent by radio, and who passed them on.
 
-  by radio:     our packet comes back with digipeaters marked in its path (OK0BR-1*,WIDE2-1): they repeated it
+  by radio:     our packet comes back with digipeaters marked in its path (OK0XY-1*,WIDE2-1): they repeated it
   over APRS-IS: our packet comes from the internet with the iGate that took it from the air (…,qAR,OK1KPL-10)
 
 A packet is matched to what we sent by its information field (digipeaters and iGates do not change it).

@@ -89,7 +89,7 @@ _CALL = re.compile(r"(?<![A-Z0-9/])((?:[A-Z]{1,2}|[0-9][A-Z]|[A-Z][0-9])[0-9][A-
 
 
 def find_callsigns(text: str) -> list[str]:
-    """The callsigns a text mentions ("OK6DJ-6 11/25 7.52km WSW" → ["OK6DJ-6"]), upper case, each once,
+    """The callsigns a text mentions ("OK2DE-6 11/25 7.52km WSW" → ["OK2DE-6"]), upper case, each once,
     in the order they come."""
     seen: list[str] = []
     for m in _CALL.finditer(text or ""):

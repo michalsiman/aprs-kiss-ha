@@ -212,7 +212,7 @@ class StationTest(unittest.IsolatedAsyncioTestCase):
         st = station.Station(station.StationConfig("OK1SIM-7"), send, parse, lambda p: None,
                              messages.append, lambda: None, lambda: 1)
         st.tx_enabled = True
-        igate, via = ax25.Address.parse("OK0MIL-1"), [ax25.Address.parse("OK0BR-1")]
+        igate, via = ax25.Address.parse("OK0MIL-1"), [ax25.Address.parse("OK0XY-1")]
         st.handle_frame(ax25.Frame(ax25.Address.parse("APDW16"), igate, via,
                                    rb"}OK1ULX-10>APRS,TCPIP,OK0MIL-1*:!5038.62N\01359.93E1").encode())
         ulx = st.heard["OK1ULX-10"]
@@ -256,18 +256,18 @@ class StationTest(unittest.IsolatedAsyncioTestCase):
     async def test_internet_copies_and_garbled_packets_keep_the_first_copy(self):
         st = station.Station(station.StationConfig("OK1SIM-7"), None, lambda t: {}, lambda p: None,
                              lambda m: None, lambda: None, lambda: 1)
-        first = {"from": "OK1JRA-20", "format": "compressed", "comment": "SOLAR DIGI test",
-                 "weather": {"temperature": 6.1}, "raw": "a", "path": ["WIDE1-1", "qAR", "OK1KUN-2"]}
+        first = {"from": "OK1KLM-20", "format": "compressed", "comment": "SOLAR DIGI test",
+                 "weather": {"temperature": 6.1}, "raw": "a", "path": ["WIDE1-1", "qAR", "OK1GHI-2"]}
         st.handle_is_packet(first)
-        st.handle_is_packet({"from": "OK1JRA-20", "format": "compressed", "comment": "DR:-120 DS:-0.50 !G...",
-                             "weather": {}, "raw": "b", "path": ["WIDE1-1", "qAS", "OK1RPL-15"]})
-        self.assertEqual(st.heard["OK1JRA-20"]["comment"], "SOLAR DIGI test")
-        self.assertEqual(st.heard["OK1JRA-20"]["count"], 2)
-        st.heard["OK1JRA-20"]["last_is"] -= 120  # the next beacon, two minutes later, but garbled
-        st.handle_is_packet({"from": "OK1JRA-20", "format": "compressed", "comment": "S\xe5\xc8e", "raw": "c",
-                             "path": ["OK0BR-10*"], "garbled": True})
-        self.assertEqual(st.heard["OK1JRA-20"]["comment"], "SOLAR DIGI test")
-        self.assertEqual(st.heard["OK1JRA-20"]["weather"], {"temperature": 6.1})
+        st.handle_is_packet({"from": "OK1KLM-20", "format": "compressed", "comment": "DR:-120 DS:-0.50 !G...",
+                             "weather": {}, "raw": "b", "path": ["WIDE1-1", "qAS", "OK1STU-15"]})
+        self.assertEqual(st.heard["OK1KLM-20"]["comment"], "SOLAR DIGI test")
+        self.assertEqual(st.heard["OK1KLM-20"]["count"], 2)
+        st.heard["OK1KLM-20"]["last_is"] -= 120  # the next beacon, two minutes later, but garbled
+        st.handle_is_packet({"from": "OK1KLM-20", "format": "compressed", "comment": "S\xe5\xc8e", "raw": "c",
+                             "path": ["OK0XY-10*"], "garbled": True})
+        self.assertEqual(st.heard["OK1KLM-20"]["comment"], "SOLAR DIGI test")
+        self.assertEqual(st.heard["OK1KLM-20"]["weather"], {"temperature": 6.1})
         await st.close()
 
     async def test_transmit_switched_off(self):
