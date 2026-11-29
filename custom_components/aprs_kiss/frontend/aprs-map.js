@@ -5,7 +5,7 @@
  * - stations that would cover each other are moved apart, a thin grey line leads to where they really
  *   are (port of the app's declutter.py);
  * - trails: where moving stations went in the last half hour;
- * - filters: weather stations, moving stations, repeaters, road incidents, objects (port of mapfilter.py and
+ * - filters: weather stations, moving stations, repeaters, road incidents; objects shown or hidden (port of mapfilter.py and
  *   repeater.py);
  * - the base map: OpenStreetMap through Home Assistant, the user's own offline maps (MBTiles, PMTiles…)
  *   from Home Assistant, or the bundled basic map (borders, roads, cities; works with no internet).
@@ -103,13 +103,13 @@ export function temperatureLabel(e, cs) {
   return `${cs ? text.replace('.', ',') : text} °C`;
 }
 
-export const FILTERS = ['weather', 'moving', 'repeater', 'road', 'object'];
+export const FILTERS = ['weather', 'moving', 'repeater', 'road'];
 
-function shown(e, kinds, now) {
+function shown(e, kinds, now, objects = true) {
+  if (!objects && e.object_of) return false;  // APRS objects hidden altogether, whatever the kinds
   if (!kinds.size) return true;
   return (kinds.has('weather') && isWeather(e)) || (kinds.has('road') && isRoad(e))
-    || (kinds.has('repeater') && isRepeater(e)) || (kinds.has('object') && !!e.object_of)
-    || (kinds.has('moving') && isMoving(e, now));
+    || (kinds.has('repeater') && isRepeater(e)) || (kinds.has('moving') && isMoving(e, now));
 }
 
 // ─── markers that would cover each other move apart (declutter.py) ────────
@@ -282,7 +282,8 @@ export class StationMap {
     this.L = L;
     this.el = el;
     this.opts = opts;
-    this.prefs = { source: 'auto', filters: [], trails: false, internet: true, ...readPrefs() };
+    this.prefs = { source: 'auto', filters: [], trails: false, internet: true, objects: true, ...readPrefs() };
+    this.prefs.filters = (this.prefs.filters || []).filter((f) => FILTERS.includes(f));  // 0.6.0's 'object' kind is gone
     const map = this.map = L.map(el, { zoomControl: true, attributionControl: true, minZoom: 3 });
     this.base = L.layerGroup().addTo(map);
     this.basic = new BasicMap(L, map);
@@ -351,7 +352,7 @@ export class StationMap {
     for (const h of this.data.heard) {
       if (h.latitude == null || h.longitude == null) continue;
       if (!h.last_rf && !this.prefs.internet) continue;
-      if (!shown(h, kinds, now)) continue;
+      if (!shown(h, kinds, now, this.prefs.objects !== false)) continue;
       const color = this.data.tracked.has((h.call || '').toUpperCase()) ? COLORS.tracked : h.last_rf ? COLORS.rf : COLORS.is;
       wanted.push({ h, lat: h.latitude, lon: h.longitude, color, label: h.call, freq: repeaterLabel(h) || temperatureLabel(h, this.opts.cs), symbol: [h.symbol_table, h.symbol] });
     }
@@ -409,9 +410,11 @@ export class StationMap {
     }
     const bar = this._bar.getContainer();
     const kinds = new Set(this.prefs.filters);
+    const objects = this.prefs.objects !== false;
+    const filterNames = [...[...kinds].map((k) => t['filter_' + k + '_short']), ...(objects ? [] : [t.objects_off])];
     bar.innerHTML = `
       <button class="b-src ${this.current && this.current !== 'online' ? 'on' : ''}" title="${esc(t.mapSource)}">${svg(ICON.layers)}</button>
-      <button class="b-flt ${kinds.size ? 'on' : ''}" title="${esc(kinds.size ? t.filterOn + ': ' + [...kinds].map((k) => t['filter_' + k + '_short']).join(', ') : t.filter)}">${svg(ICON.filter)}</button>
+      <button class="b-flt ${filterNames.length ? 'on' : ''}" title="${esc(filterNames.length ? t.filterOn + ': ' + filterNames.join(', ') : t.filter)}">${svg(ICON.filter)}</button>
       <button class="b-trl ${this.prefs.trails ? 'on' : ''}" title="${esc(t.trails)}">${svg(ICON.trails)}</button>
       <button class="b-net ${this.prefs.internet ? 'on' : ''}" title="${esc(t.showIs)}">${svg(ICON.earth)}</button>
       <div class="mapmenu" hidden></div>`;
@@ -430,9 +433,11 @@ export class StationMap {
     });
     bar.querySelector('.b-flt').addEventListener('click', () => {
       const item = (k) => `<button data-k="${k}" class="${kinds.has(k) ? 'on' : ''}" title="${esc(t['filter_' + k])}">${kinds.has(k) ? '☑' : '☐'} ${esc(short(t['filter_' + k]))}</button>`;
-      open(`<div class="mhead">${esc(t.filter)}</div>` + FILTERS.map(item).join('') + `<button data-k="" ${kinds.size ? '' : 'disabled'}>✕ ${esc(t.filterAll)}</button>`, (k) => {
+      const objItem = `<button data-k="!objects" class="${objects ? 'on' : ''}" title="${esc(t.objects)}">${objects ? '☑' : '☐'} ${esc(short(t.objects))}</button>`;
+      open(`<div class="mhead">${esc(t.filter)}</div>` + FILTERS.map(item).join('') + objItem + `<button data-k="" ${filterNames.length ? '' : 'disabled'}>✕ ${esc(t.filterAll)}</button>`, (k) => {
         const set = new Set(this.prefs.filters);
-        if (!k) set.clear(); else if (set.has(k)) set.delete(k); else set.add(k);
+        if (k === '!objects') this.prefs.objects = !objects;
+        else if (!k) { set.clear(); this.prefs.objects = true; } else if (set.has(k)) set.delete(k); else set.add(k);
         this.prefs.filters = FILTERS.filter((f) => set.has(f));
         this.savePrefs();
         this._toolbar();

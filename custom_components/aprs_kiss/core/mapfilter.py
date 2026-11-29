@@ -5,8 +5,10 @@
   (heard for the first time a moment ago) is shown until it is clear it stands still;
 - repeater: repeaters (the repeater symbol, or a frequency with offset or tone; see repeater.py);
 - road: traffic incidents and road trouble (crash, emergency, work zone, flooding, fog, snow and ice),
-  mostly objects put on APRS-IS by traffic-info gateways;
-- object: APRS objects (a place under a name of its own: repeaters, events, meeting points…), ours too.
+  mostly objects put on APRS-IS by traffic-info gateways.
+
+APRS objects (places under names of their own: repeaters, events, meeting points…, ours too) can be hidden
+altogether (objects=False), whatever the kinds.
 
 A station is shown when it is any of the chosen kinds. No kind chosen: all stations.
 
@@ -21,7 +23,7 @@ from typing import Any
 from .repeater import is_repeater
 from .tracker import distance_m
 
-KINDS = ("weather", "moving", "repeater", "road", "object")
+KINDS = ("weather", "moving", "repeater", "road")
 MOVING_SECONDS = 10 * 60
 MOVING_KMH = 3.0  # a reported speed above this, lately: it moves
 IS_KM = (20, 50, 100)  # the map's choices for the APRS-IS radius
@@ -68,13 +70,14 @@ def is_moving(entry: dict[str, Any], now: float, new_counts: bool = True) -> boo
     return new_counts and first is not None and now - first < MOVING_SECONDS  # not known yet: shown until it stays put
 
 
-def shown(entry: dict[str, Any], kinds: set[str], now: float) -> bool:
+def shown(entry: dict[str, Any], kinds: set[str], now: float, objects: bool = True) -> bool:
+    if not objects and entry.get("object_of"):
+        return False
     if not kinds:
         return True
     return (("weather" in kinds and is_weather(entry))
             or ("road" in kinds and is_road(entry))
             or ("repeater" in kinds and is_repeater(entry))
-            or ("object" in kinds and bool(entry.get("object_of")))
             or ("moving" in kinds and is_moving(entry, now)))
 
 

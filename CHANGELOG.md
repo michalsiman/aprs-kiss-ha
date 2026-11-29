@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.6.1] - 2026-11-29
+
+- **Map filter: Show objects** (ticked at first) instead of 0.6.0's "objects only": untick it and all APRS objects
+  leave the map, whatever the other filters.
+- Core synced with the app's 1.13.0.
+
 ## [0.6.0] - 2026-11-29
 
 - **Which device a station sends with** (Kenwood TH-D75, APRSdroid, Yaesu FTM-400DR…) in the station list and the
