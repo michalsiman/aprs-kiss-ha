@@ -18,7 +18,7 @@ def kind(packet: dict[str, Any]) -> str:
     fmt = packet.get("format") or ""
     if packet.get("weather") and fmt in ("uncompressed", "compressed", "wx"):
         return "weather"
-    if packet.get("telemetry"):
+    if packet.get("telemetry") or _info(packet).startswith("T#"):  # aprslib leaves T#seq,… reports unknown
         return "telemetry"
     return KINDS.get(fmt, "other")
 

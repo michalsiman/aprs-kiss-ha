@@ -17,7 +17,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import aprs
+from . import aprs, deviceid
 from .ax25 import Address, Frame
 
 _LOGGER = logging.getLogger(__name__)
@@ -95,6 +95,9 @@ class Station:
         self.tx_enabled = False
         # Set by the hub when APRS-IS is connected: sends one info field from us to APRS-IS.
         self.send_is: Callable[[str], Awaitable[bool]] | None = None
+        # who hears us (set by the engine): one of ours went out by radio; one of ours came back from the air
+        self.on_own_sent: Callable[[str], None] | None = None
+        self.on_own_heard: Callable[[str, list[str]], None] | None = None
         self.heard: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self.outgoing: OrderedDict[str, OutgoingMessage] = OrderedDict()
         self.last_packet: dict[str, Any] | None = None
@@ -117,6 +120,9 @@ class Station:
             _LOGGER.debug("Undecodable AX.25 frame (%s): %s", err, raw.hex())
             return
         now = time.time()
+        if frame.source == self.me and self.on_own_heard:  # every copy counts (each digipeater's), not just the first
+            self.on_own_heard(frame.info.decode("latin-1", "replace"),
+                              [f"{d}{'*' if d.repeated else ''}" for d in frame.path])
         tnc2 = frame.tnc2()
         key = f"{frame.source}>{frame.info!r}"
         self._expire(now)
@@ -165,6 +171,11 @@ class Station:
         self._on_update()
         return True
 
+    def remember_own(self, packet: dict[str, Any], via: str = "rf") -> None:
+        """One of our own packets (an object we sent) noted like a heard one: it shows on the map and in the list."""
+        self._remember_station(packet, time.time(), via=via)
+        self._on_update()
+
     def _for_me(self, addressee: str | None) -> bool:
         return bool(addressee) and addressee.strip().upper() == str(self.me)
 
@@ -203,6 +214,10 @@ class Station:
                 entry["gated_by"] = packet["gated_by"]  # heard only as relayed by this iGate
             else:
                 entry.pop("gated_by", None)
+        if not owner:  # an object: the device is its owner's, not the place's
+            device = deviceid.from_raw(packet.get("raw") or "")
+            if device:
+                entry["device"] = device
         for k in ("latitude", "longitude", "symbol", "symbol_table", "comment", "speed", "course", "altitude", "status", "weather"):
             if packet.get(k) not in (None, {}, ""):
                 entry[k] = packet[k]
@@ -299,6 +314,8 @@ class Station:
             frame = Frame(Address.parse(dest or aprs.TOCALL), self.me, list(self._path),
                           info.encode("latin-1", "replace"))
             await self._send_frame(frame.encode())
+            if self.on_own_sent:
+                self.on_own_sent(info)
             self._tx_times.append(time.monotonic())
             self.stats["sent"] += 1
             _LOGGER.debug("Sent %s", frame.tnc2())

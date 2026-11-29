@@ -89,6 +89,7 @@ Object.assign(TEXTS.en, {
   filter_weather: 'Weather stations only', filter_moving: 'Moving only (moved in the last 10 min)', filter_repeater: 'Repeaters only (with their frequency)',
   filter_road: 'Road incidents only (crashes, work zones, floods…)', filter_weather_short: 'weather', filter_moving_short: 'moving',
   filter_repeater_short: 'repeaters', filter_road_short: 'road incidents',
+  filter_object: 'Objects only (repeaters, events, places…)', filter_object_short: 'objects',
   beaconIs: 'Send over the internet too (APRS-IS): my position (button and regular) and messages',
   beaconHint: 'By radio while Transmit is on. With this ticked, your position and messages also go to APRS-IS (when connected); with Transmit off, over the internet only. The position is Home Assistant\'s home (or the USB GPS), visible to everyone on aprs.fi.',
   digi: 'Digipeater', digiMode: 'Repeat packets', digiOff: 'Off', digiFillin: 'Fill-in (WIDE1-1 only)', digiWide: 'Wide (WIDEn-N)', digiHops: 'Most hops a path may ask for', digiAliases: 'Also repeat for (aliases, e.g. RELAY)',
@@ -138,6 +139,7 @@ Object.assign(TEXTS.cs, {
   filter_weather: 'Jen meteostanice', filter_moving: 'Jen pohybující se (pohnuly se za posledních 10 min)', filter_repeater: 'Jen převaděče (s jejich kmitočtem)',
   filter_road: 'Jen dopravní problémy (nehody, práce na silnici, povodně…)', filter_weather_short: 'meteostanice', filter_moving_short: 'pohybující se',
   filter_repeater_short: 'převaděče', filter_road_short: 'dopravní problémy',
+  filter_object: 'Jen objekty (převaděče, akce, místa…)', filter_object_short: 'objekty',
   beaconIs: 'Posílat i přes internet (APRS-IS): moji polohu (tlačítkem i pravidelně) a zprávy',
   beaconHint: 'Rádiem, když je zapnuté vysílání. Se zaškrtnutím jde poloha i zprávy také do APRS-IS (když je připojené); s vypnutým vysíláním jen přes internet. Poloha je domov z Home Assistantu (nebo USB GPS), na aprs.fi ji uvidí každý.',
   digi: 'Digipeater', digiMode: 'Opakovat pakety', digiOff: 'Vypnuto', digiFillin: 'Fill-in (jen WIDE1-1)', digiWide: 'Široký (WIDEn-N)', digiHops: 'Nejvíc skoků, o které si cesta může říct', digiAliases: 'Opakovat i pro (aliasy, např. RELAY)',
@@ -1017,7 +1019,7 @@ class AprsKissPanel extends HTMLElement {
     return `<table>
       <tr><th>Call</th><th>${t.lastHeard}</th><th class="pos">${t.position}</th><th>${t.comment}</th></tr>
       ${heard.map((h) => `<tr><td>${h.last_rf ? '' : `<span title="${t.viaIs}">🌐 </span>`}${esc(h.call)}${h.gated_by ? `<br><small>iGate ${esc(h.gated_by)}</small>` : ''}</td><td>${time(h.last_heard)}</td>
-        <td class="pos">${h.latitude != null ? `${h.latitude.toFixed(4)}, ${h.longitude.toFixed(4)}` : ''}</td><td>${wxText(h.weather) ? `<span class="wx">🌡 ${esc(wxText(h.weather))}</span><br>` : ''}${esc(h.comment || h.status || '')}</td></tr>`).join('')}
+        <td class="pos">${h.latitude != null ? `${h.latitude.toFixed(4)}, ${h.longitude.toFixed(4)}` : ''}</td><td>${wxText(h.weather) ? `<span class="wx">🌡 ${esc(wxText(h.weather))}</span><br>` : ''}${esc(h.comment || h.status || '')}${h.device ? `<br><small>📟 ${esc(h.device)}</small>` : ''}</td></tr>`).join('')}
     </table>${heard.some((h) => !h.last_rf) ? `<div class="hint">${t.isLegend}</div>` : ''}`;
   }
 
@@ -1247,7 +1249,7 @@ AprsKissPanel.prototype._stationPopup = function stationPopup(h) {
   const rf = !!h.last_rf;
   const freq = repeaterLabel(h);
   return `<b>${pic} ${esc(h.call)}</b>${name ? ` <small>${esc(name)}</small>` : ''}${h.object_of ? `<br><small>${cs ? 'objekt od' : 'object of'} ${esc(h.object_of)}</small>` : ''}
-    <br>${time(h.last_heard)}${rf ? '' : '<br>🌐 ' + t.viaIs}${h.gated_by ? '<br>iGate ' + esc(h.gated_by) : ''}${freq ? '<br>📻 ' + esc(freq) : ''}
+    <br>${time(h.last_heard)}${rf ? '' : '<br>🌐 ' + t.viaIs}${h.gated_by ? '<br>iGate ' + esc(h.gated_by) : ''}${freq ? '<br>📻 ' + esc(freq) : ''}${h.device ? '<br>📟 ' + esc(h.device) : ''}
     ${wxText(h.weather) ? '<br>🌡 ' + esc(wxText(h.weather)) : ''}${h.speed ? `<br>${Math.round(h.speed)} km/h${h.course != null ? ' ' + Math.round(h.course) + '°' : ''}` : ''}
     ${h.comment ? '<br>' + esc(h.comment) : ''}${h.path?.length ? '<br><small>' + esc(h.path.join(',')) + '</small>' : ''}`;
 };

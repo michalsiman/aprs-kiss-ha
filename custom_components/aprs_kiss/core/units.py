@@ -7,6 +7,9 @@ Liberia and Myanmar; Fahrenheit in the US and a few places that follow it); Sett
 
 from __future__ import annotations
 
+import datetime as dt
+import re
+import time
 from dataclasses import dataclass
 
 KM_PER_MI = 1.609344
@@ -20,6 +23,37 @@ HPA_PER_INHG = 33.8638866667
 # the choices of "how far" in the map filter: the same steps in either unit, kept in whole kilometres
 REACH_KM = (20, 50, 100)
 REACH_MI = (10, 30, 60)
+
+
+# Dates and the clock. The format as the country writes it; the week in the calendar starts as there too
+# (Sunday in the US, Monday in most of Europe) – the calendar takes that from its locale (calendar_locale).
+DATE_FORMATS = ("dmy", "dmy_slash", "mdy", "iso")  # 28.11.2026, 28/11/2026, 11/28/2026, 2026-11-28
+MDY_COUNTRIES = {"US", "PH", "FM", "MH", "PW", "BZ"}
+DMY_SLASH_COUNTRIES = {"GB", "IE", "FR", "BE", "LU", "IT", "ES", "PT", "BR", "AR", "CL", "CO", "MX", "PE", "UY",
+                       "AU", "NZ", "IN", "GR", "IL", "VN", "ID", "MY", "SG", "ZA", "EG"}
+ISO_COUNTRIES = {"SE", "LT", "CN", "JP", "KR", "TW", "HU", "CA", "MN", "IR"}
+LANGUAGE_DATES = {"en": "mdy", "fr": "dmy_slash", "it": "dmy_slash", "es": "dmy_slash", "pt_BR": "dmy_slash",
+                  "sv": "iso"}  # the country unknown: as the language mostly writes it; the rest 28.11.2026
+CLOCK_12_COUNTRIES = {"US", "CA", "AU", "NZ", "IN", "PH", "PK", "BD", "EG", "SA", "MY", "CO", "IE"}
+SUNDAY_COUNTRIES = {"US", "CA", "BR", "MX", "JP", "IL", "PH", "IN", "ZA", "KR", "TW", "HK", "AR", "CO", "PE", "SA"}
+
+
+def system_date_format(country: str | None, language: str = "") -> str:
+    c = (country or "").upper()
+    if c in MDY_COUNTRIES:
+        return "mdy"
+    if c in DMY_SLASH_COUNTRIES:
+        return "dmy_slash"
+    if c in ISO_COUNTRIES:
+        return "iso"
+    return "dmy" if c else LANGUAGE_DATES.get(language, "dmy")
+
+
+def system_clock(country: str | None, language: str = "") -> str:
+    c = (country or "").upper()
+    if c:
+        return "12" if c in CLOCK_12_COUNTRIES else "24"
+    return "12" if language == "en" else "24"
 
 
 def system_distance(country: str | None) -> str:
@@ -40,14 +74,20 @@ class Units:
     temperature: str = "C"  # "C" or "F"
     comma: bool = False  # a decimal comma (most of the app's languages)
     pressure: str = "hPa"  # "hPa" or "inHg"
+    date_format: str = "dmy"  # DATE_FORMATS
+    clock: str = "24"  # "24" (14:30) or "12" (2:30 PM)
+    country: str = ""  # the system's, for the calendar's locale when it fits the format
 
     @classmethod
     def choose(cls, distance: str, temperature: str, country: str | None, comma: bool = False,
-               pressure: str = "") -> Units:
-        """distance / temperature / pressure as saved in the settings ("" = as the system says)."""
+               pressure: str = "", date_format: str = "", clock: str = "", language: str = "") -> Units:
+        """distance / temperature / pressure / date format / clock as saved in the settings ("" = as the system
+        says)."""
         return cls(distance if distance in ("km", "mi") else system_distance(country),
                    temperature if temperature in ("C", "F") else system_temperature(country), comma,
-                   pressure if pressure in ("hPa", "inHg") else system_pressure(country))
+                   pressure if pressure in ("hPa", "inHg") else system_pressure(country),
+                   date_format if date_format in DATE_FORMATS else system_date_format(country, language),
+                   clock if clock in ("12", "24") else system_clock(country, language), (country or "").upper())
 
     @property
     def miles(self) -> bool:
@@ -143,6 +183,74 @@ class Units:
         if self.miles:
             return tuple((round(mi * KM_PER_MI), str(mi)) for mi in REACH_MI)
         return tuple((km, str(km)) for km in REACH_KM)
+
+    # ─── dates and times ─────
+
+    def date_text(self, ts: float | None, year: bool = True) -> str:
+        """'28.11.2026', '28/11/2026', '11/28/2026', '2026-11-28'; without the year '28.11.', '28/11', '11/28',
+        '11-28'."""
+        if not ts:
+            return ""
+        d = dt.datetime.fromtimestamp(ts)
+        if self.date_format == "iso":
+            return d.strftime("%Y-%m-%d" if year else "%m-%d")
+        if self.date_format == "mdy":
+            return f"{d.month}/{d.day}/{d.year}" if year else f"{d.month}/{d.day}"
+        if self.date_format == "dmy_slash":
+            return f"{d.day:02d}/{d.month:02d}/{d.year}" if year else f"{d.day:02d}/{d.month:02d}"
+        return f"{d.day}.{d.month}.{d.year}" if year else f"{d.day}.{d.month}."
+
+    def time_text(self, ts: float | None = None, seconds: bool = False) -> str:
+        """'14:30' / '14:30:05', or '2:30 PM' / '2:30:05 PM'."""
+        d = dt.datetime.fromtimestamp(time.time() if ts is None else ts)
+        if self.clock == "12":
+            return f"{d.hour % 12 or 12}:{d.minute:02d}{f':{d.second:02d}' if seconds else ''} {'AM' if d.hour < 12 else 'PM'}"
+        return d.strftime("%H:%M:%S" if seconds else "%H:%M")
+
+    def date_time_text(self, ts: float | None, year: bool = False) -> str:
+        """'28.11. 14:30' (a time that is not today), '11/28 2:30 PM'."""
+        return f"{self.date_text(ts, year)} {self.time_text(ts)}" if ts else ""
+
+    @property
+    def date_hint(self) -> str:
+        return {"iso": "2027-05-10", "mdy": "5/10/2027", "dmy_slash": "10/05/2027"}.get(self.date_format, "10.5.2027")
+
+    def parse_date(self, text: str | None, end: bool = False, today: float | None = None) -> float | None:
+        """A day typed in the user's format (or ISO 2027-05-10 always; the year may be left out: this one) → its
+        start in local time, epoch seconds; with `end` the start of the next day. '' → None; else ValueError."""
+        text = (text or "").strip()
+        if not text:
+            return None
+        if m := re.fullmatch(r"(\d{4})-(\d{1,2})-(\d{1,2})", text):
+            y, mo, d = (int(x) for x in m.groups())
+        elif m := re.fullmatch(r"(\d{1,2})\s*[./-]\s*(\d{1,2})\s*[./-]?\s*(\d{2,4})?\.?", text):
+            a, b = int(m[1]), int(m[2])
+            mo, d = (a, b) if self.date_format == "mdy" else (b, a)
+            y = int(m[3]) if m[3] else dt.date.fromtimestamp(time.time() if today is None else today).year
+            if y < 100:
+                y += 2000
+        else:
+            raise ValueError("Not a date")
+        day = dt.date(y, mo, d)  # ValueError for 31.2.
+        if end:
+            day += dt.timedelta(days=1)
+        return dt.datetime(day.year, day.month, day.day).timestamp()
+
+    def calendar_locale(self, language: str) -> tuple[str, str | None]:
+        """(language, country) for the date picker: its month names in the app's language and the week starting
+        as the date format's country has it (en: en_US with 11/28/2026 – Sunday – else en_GB – Monday)."""
+        lang, _, region = language.partition("_")
+        if lang == "en":  # the US calendar starts on Sunday, the British one on Monday
+            return lang, "US" if self.date_format == "mdy" else "GB"
+        if region:
+            return lang, region
+        if self.country and system_date_format(self.country, language) == self.date_format:
+            return lang, self.country
+        return lang, None
+
+    @property
+    def week_starts_sunday(self) -> bool:
+        return (self.country in SUNDAY_COUNTRIES) if self.country else self.date_format == "mdy"
 
 
 current = Units()  # what the app shows now (set by the app from the settings and the system)

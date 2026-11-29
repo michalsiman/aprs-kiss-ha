@@ -5,7 +5,8 @@
   (heard for the first time a moment ago) is shown until it is clear it stands still;
 - repeater: repeaters (the repeater symbol, or a frequency with offset or tone; see repeater.py);
 - road: traffic incidents and road trouble (crash, emergency, work zone, flooding, fog, snow and ice),
-  mostly objects put on APRS-IS by traffic-info gateways.
+  mostly objects put on APRS-IS by traffic-info gateways;
+- object: APRS objects (a place under a name of its own: repeaters, events, meeting points…), ours too.
 
 A station is shown when it is any of the chosen kinds. No kind chosen: all stations.
 
@@ -20,7 +21,7 @@ from typing import Any
 from .repeater import is_repeater
 from .tracker import distance_m
 
-KINDS = ("weather", "moving", "repeater", "road")
+KINDS = ("weather", "moving", "repeater", "road", "object")
 MOVING_SECONDS = 10 * 60
 MOVING_KMH = 3.0  # a reported speed above this, lately: it moves
 IS_KM = (20, 50, 100)  # the map's choices for the APRS-IS radius
@@ -73,6 +74,7 @@ def shown(entry: dict[str, Any], kinds: set[str], now: float) -> bool:
     return (("weather" in kinds and is_weather(entry))
             or ("road" in kinds and is_road(entry))
             or ("repeater" in kinds and is_repeater(entry))
+            or ("object" in kinds and bool(entry.get("object_of")))
             or ("moving" in kinds and is_moving(entry, now)))
 
 

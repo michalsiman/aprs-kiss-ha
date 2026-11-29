@@ -34,6 +34,8 @@ from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from . import aprsdos
+
 _LOGGER = logging.getLogger(__name__)
 
 MAP_SUFFIXES = (".mbtiles", ".pmtiles", ".sqlitedb")
@@ -432,6 +434,13 @@ def import_file(source: str | Path, maps_dir: Path, keep_in_place: bool) -> list
         shutil.move(str(path), target)
         return target
 
+    if aprsdos.is_dos_map(source):  # an APRSdos vector map: checked here, drawn by the app (not as tiles)
+        try:
+            aprsdos.load(source)
+        except aprsdos.DosMapError as err:
+            raise MapError("read", str(err)) from err
+        return [keep(source)]
+
     if suffix == ".7z":
         tool = _seven_zip()
         if tool is None:
@@ -457,6 +466,27 @@ def import_file(source: str | Path, maps_dir: Path, keep_in_place: bool) -> list
         try:
             with zipfile.ZipFile(source) as z:
                 inner = [n for n in z.namelist() if Path(n).suffix.lower() in MAP_SUFFIXES and not n.endswith("/")]
+                dos = [n for n in z.namelist() if aprsdos.is_dos_map(n) and not n.endswith("/")]
+                if dos and not inner:  # a set of APRSdos maps: each one readable, or none taken
+                    out = _free_name(maps_dir, source.stem)
+                    out.mkdir()
+                    found = []
+                    for name in dos:
+                        target = _free_name(out, Path(name).name)
+                        with z.open(name) as src, open(target, "wb") as dst:
+                            shutil.copyfileobj(src, dst)
+                        try:
+                            aprsdos.load(target)
+                        except aprsdos.DosMapError:
+                            target.unlink(missing_ok=True)  # MAPLIST and other files called .MAP: left out
+                            continue
+                        found.append(target)
+                    if not found:
+                        shutil.rmtree(out, ignore_errors=True)
+                        raise MapError("empty")
+                    if not keep_in_place:
+                        source.unlink(missing_ok=True)
+                    return found
                 if inner:
                     found = []
                     for name in inner:

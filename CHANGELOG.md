@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.6.0] - 2026-11-29
+
+- **Which device a station sends with** (Kenwood TH-D75, APRSdroid, Yaesu FTM-400DR…) in the station list and the
+  station's popup on the map, by its destination (tocall) or Mic-E code, from the APRS device identification
+  database (aprs-deviceid, CC BY-SA 2.0; a copy comes with the integration).
+- **Map filter: objects only** (repeaters, events, places put on the map as APRS objects), with the other kinds.
+- Core synced with the app's 1.12: APRS objects of our own and "who hears me" in the engine (not in the panel yet),
+  digipeated frames counted as sent, T# packets as telemetry.
+
 ## [0.5.0] - 2026-11-28
 
 - **Station telemetry** (a card in Settings): for a digipeater or an iGate, every 10, 20, 30 or 60 minutes the packets heard by radio, digipeated, gated radio → internet and internet → radio, and the farthest station heard directly (without a digipeater) in km – plus digipeater, iGate, APRS-IS and Transmit on/off – as APRS telemetry over the internet, by radio or both. aprs.fi draws graphs of them (a link in the card).

@@ -5,7 +5,7 @@
  * - stations that would cover each other are moved apart, a thin grey line leads to where they really
  *   are (port of the app's declutter.py);
  * - trails: where moving stations went in the last half hour;
- * - filters: weather stations, moving stations, repeaters, road incidents (port of mapfilter.py and
+ * - filters: weather stations, moving stations, repeaters, road incidents, objects (port of mapfilter.py and
  *   repeater.py);
  * - the base map: OpenStreetMap through Home Assistant, the user's own offline maps (MBTiles, PMTiles…)
  *   from Home Assistant, or the bundled basic map (borders, roads, cities; works with no internet).
@@ -103,12 +103,13 @@ export function temperatureLabel(e, cs) {
   return `${cs ? text.replace('.', ',') : text} °C`;
 }
 
-export const FILTERS = ['weather', 'moving', 'repeater', 'road'];
+export const FILTERS = ['weather', 'moving', 'repeater', 'road', 'object'];
 
 function shown(e, kinds, now) {
   if (!kinds.size) return true;
   return (kinds.has('weather') && isWeather(e)) || (kinds.has('road') && isRoad(e))
-    || (kinds.has('repeater') && isRepeater(e)) || (kinds.has('moving') && isMoving(e, now));
+    || (kinds.has('repeater') && isRepeater(e)) || (kinds.has('object') && !!e.object_of)
+    || (kinds.has('moving') && isMoving(e, now));
 }
 
 // ─── markers that would cover each other move apart (declutter.py) ────────

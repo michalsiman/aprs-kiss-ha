@@ -20,10 +20,10 @@ from .ax25 import Address
 _LOGGER = logging.getLogger(__name__)
 
 APP_NAME = "aprs-kiss"
-VERSION = "1.10.0"
+VERSION = "1.12.1"
 # A beta (a pre-release on GitHub, tag vX.Y.Z-beta): betas take the next patch numbers (1.0.1, 1.0.2 …),
 # the next stable release a higher minor one (1.1.0), so updating always goes up.
-BETA = False
+BETA = True
 VERSION_LABEL = f"{VERSION} beta" if BETA else VERSION
 MIN_BEACON_MINUTES = 10
 
@@ -90,11 +90,14 @@ class Config:
     map_trails: bool = False  # the map draws where each moving station went in the last half hour
     map_files: str = ""  # imported offline maps (MBTiles, PMTiles, …), one path per line
     map_imported: bool = True  # offline: the imported map (when there is one) over the bundled one
+    map_dos_retro: bool = False  # imported APRSdos maps drawn as APRSdos did: on black, nothing else under them
     spot_last: str = ""  # Messages › Spot: the last spot (JSON: program, reference, frequency, mode, gateway)
     map_rf_km: int = 0  # the map shows stations heard on the radio this far (0 = no limit)
     units_distance: str = ""  # "km", "mi"; "" = as the phone / computer is set (miles in the US and the UK)
     units_temperature: str = ""  # "C", "F"; "" = as the phone / computer is set (Fahrenheit in the US)
     units_pressure: str = ""  # "hPa", "inHg"; "" = as the phone / computer is set (inHg in the US)
+    date_format: str = ""  # "dmy" 28.11.2026, "dmy_slash" 28/11/2026, "mdy" 11/28/2026, "iso"; "" = as the system
+    clock_format: str = ""  # "24" or "12" (2:30 PM); "" = as the system (12 hours in the US)
     mic_e: bool = False  # our position as Mic-E (shorter on air, with a status)
     mic_e_status: str = "en_route"  # the Mic-E status: off_duty … priority, "emergency" (always sent as Mic-E)
     position_ambiguity: int = 0  # privacy: our position less exact (0 exact; 1 ≈ 200 m, 2 ≈ 2 km, 3 ≈ 20 km, 4 ≈ 110 km)
@@ -134,6 +137,17 @@ class Config:
     sound_tx: bool = False  # a short beep whenever the radio transmits
     sound_messages: bool = True  # a sound for a new APRS message
     thursday_via: str = ""
+    # Winlink over the internet (telnet): its screen hidden until the Winlink servers accept our client type
+    # (they turn unknown ones away; the test server cms-z.winlink.org takes them)
+    winlink_telnet: bool = False
+    winlink_host: str = ""  # "" = server.winlink.org
+    # the objects' REST API for other programs (aprs_kiss_core/objects_api.py, docs/API.md)
+    api_enabled: bool = False
+    api_lan: bool = False  # also from other computers in the network (else this computer only)
+    api_port: int = 8765
+    api_key: str = ""  # Authorization: Bearer <key>
+    tx_on_start: bool = False  # Transmit switched on by itself after every start (an unattended digipeater or iGate)
+    object_via: str = ""  # how our APRS objects go (as message_via)
     bulletin_via: str = ""  # the same for our bulletins  # the same for APRS Thursday; "" = internet
     message_via: str = ""  # how messages go: "radio", "internet", "both"; "" = by the APRS-IS switch (beacon_is)
     sound_chat: bool = True  # … for a new packet chat line
@@ -160,6 +174,8 @@ class Config:
 
     def validate(self) -> Config:
         """Normalise and check; raises ValueError with a short reason."""
+        if not 1 <= int(self.api_port or 0) <= 65535:
+            self.api_port = 8765
         if self.callsign:
             self.callsign = str(Address.parse(self.callsign.strip()))
         for p in self.paths():
@@ -202,6 +218,10 @@ class Config:
             self.units_temperature = ""
         if self.units_pressure not in ("", "hPa", "inHg"):
             self.units_pressure = ""
+        if self.date_format not in ("", "dmy", "dmy_slash", "mdy", "iso"):
+            self.date_format = ""
+        if self.clock_format not in ("", "12", "24"):
+            self.clock_format = ""
         profiles.normalize(self)
         if self.tracker_profile not in ("walk", "bike", "car"):
             self.tracker_profile = "car"
