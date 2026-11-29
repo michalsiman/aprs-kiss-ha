@@ -20,10 +20,10 @@ from .ax25 import Address
 _LOGGER = logging.getLogger(__name__)
 
 APP_NAME = "aprs-kiss"
-VERSION = "1.13.5"
+VERSION = "1.14.0"
 # A beta (a pre-release on GitHub, tag vX.Y.Z-beta): betas take the next patch numbers (1.0.1, 1.0.2 …),
 # the next stable release a higher minor one (1.1.0), so updating always goes up.
-BETA = True
+BETA = False
 VERSION_LABEL = f"{VERSION} beta" if BETA else VERSION
 MIN_BEACON_MINUTES = 10
 
@@ -140,6 +140,7 @@ class Config:
     sound_tx: bool = False  # a short beep whenever the radio transmits
     sound_messages: bool = True  # a sound for a new APRS message
     thursday_via: str = ""
+    ota_via: str = ""  # how commands to the APRS OTA bot go (HOST and QSL always by radio)
     # Winlink over the internet (telnet): its screen hidden until the Winlink servers accept our client type
     # (they turn unknown ones away; the test server cms-z.winlink.org takes them)
     winlink_telnet: bool = False

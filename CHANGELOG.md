@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.1] - 2026-11-29
+
+Everything from the 0.7.0 pre-release (heard stations kept over a restart, how old the stations shown may be, tags
+coloured by how a station was heard) and:
+
+- Core synced with the app's 1.14.0: APRS On The Air (the OTA bot) in the engine, not in the panel yet.
+
 ## [0.7.0] - 2026-11-29
 
 - **Stations heard are remembered** over a restart of Home Assistant or an update (those heard in the last day,

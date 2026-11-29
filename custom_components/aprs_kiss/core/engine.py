@@ -30,7 +30,7 @@ from typing import Any
 
 from . import aprs as aprs_build
 from . import direwolf
-from . import thursday
+from . import ota, thursday
 from . import bulletins as bln
 from . import objects as objects_mod
 from . import objects_api
@@ -60,6 +60,8 @@ MONITOR_LINES = 500
 THURSDAY_LINES = 300
 BBS_TICK_SECONDS = 20
 THURSDAY_DUPLICATE_SECONDS = 15 * 60
+OTA_LINES = 300
+OTA_DUPLICATE_SECONDS = 120  # the bot's answer heard by radio and over the internet: once
 TERMINAL_LINES = 2000
 MESSAGE_HISTORY = 500
 CHAT_LINES = 500
@@ -130,6 +132,13 @@ class Engine:
         self.thursday_joined = 0.0  # when we last sent a CQ to HOTG (0 = not in the group)
         self.thursday_cq = 0.0  # the last CQ, for the server's one-per-30-minutes rule
         self._thursday_recent: dict[str, float] = {}
+        # APRS On The Air: our talk with the OTA bot, what we are doing there, the ops it told us about
+        self.ota: deque[dict[str, Any]] = deque(maxlen=OTA_LINES)
+        self.ota_state = ota.State()
+        self.ota_ops: dict[str, ota.Op] = {}  # by station, from CQ! and INFO!
+        self.ota_ops_heard = 0.0  # when the last CQ! answer came
+        self.ota_limiter = ota.Limiter()
+        self._ota_recent: dict[str, float] = {}
         self.recent_rf: deque[dict[str, Any]] = deque(maxlen=RECENT_RF)  # the last packets heard by radio
         self.board = bln.Board()  # bulletins heard and our own still going out
         self._bulletin_task: asyncio.Task | None = None
@@ -536,6 +545,11 @@ class Engine:
                 self.thursday.extend(ordered)
             self.thursday_joined = float(stored.get("thursday_joined", 0) or 0)
             self.thursday_cq = float(stored.get("thursday_cq", 0) or 0)
+            self.ota.extend(stored.get("ota", []))
+            self.ota_state = ota.State.from_dict(stored.get("ota_state"), time.time())
+            for e in self.ota:  # the ops the bot told about lately, back in the list
+                if e.get("kind") in ("data", "in") and time.time() - e.get("time", 0) < ota.MAX_OP_MINUTES * 60:
+                    self._ota_read(e.get("text", ""), e.get("time", 0))
             self.board.load(stored.get("bulletins"))
             self.objects.load(stored.get("objects"))
             # the stations heard in the last day, back on the map after a restart or an update
@@ -657,7 +671,8 @@ class Engine:
 
     def _state(self) -> dict[str, Any]:
         return {"msg_counter": self._msg_counter, "messages": list(self.messages), "thursday": list(self.thursday),
-                "thursday_joined": self.thursday_joined, "thursday_cq": self.thursday_cq, "bulletins": self.board.state(), "objects": self.objects.state(),
+                "thursday_joined": self.thursday_joined, "thursday_cq": self.thursday_cq,
+                "ota": list(self.ota), "ota_state": self.ota_state.as_dict(), "bulletins": self.board.state(), "objects": self.objects.state(),
                 "telemetry_seq": self.telemetry.seq}
 
     def _schedule_save(self) -> None:
@@ -962,10 +977,13 @@ class Engine:
         # over the internet too only when chosen (Settings › APRS-IS), like the beacon and the tracker
         await self.station.send_position(lat, lon, comment, to_is=self.config.beacon_is)
 
-    async def _send_own_position(self, lat: float, lon: float, comment: str | None = None) -> None:
+    async def _send_own_position(self, lat: float, lon: float, comment: str | None = None,
+                                 to_is: bool | None = None) -> None:
         """Our position, as the settings say: plain, or Mic-E (shorter; with a status – EMERGENCY among them –
-        speed, course and altitude packed in). EMERGENCY always goes as Mic-E: that is where it lives."""
+        speed, course and altitude packed in). EMERGENCY always goes as Mic-E: that is where it lives.
+        `to_is` False: by radio only, whatever the settings say."""
         conf = self.config
+        to_is = conf.beacon_is if to_is is None else to_is
         text = conf.comment if comment is None else comment
         # privacy: in an emergency the exact position, whatever the settings say – help has to find us
         sos = conf.mic_e_status == "emergency"
@@ -978,10 +996,10 @@ class Engine:
                 course=fix.course if motion else None, speed_kmh=fix.speed_kmh if motion else None,
                 altitude_m=fix.altitude_m if fix and (conf.send_altitude or sos) else None, comment=text,
                 ambiguity=ambiguity)
-            await self.station.send_info(info, dest=dest, to_is=conf.beacon_is)
+            await self.station.send_info(info, dest=dest, to_is=to_is)
             return
         kwargs = {"ambiguity": ambiguity} if ambiguity else {}
-        await self.station.send_position(lat, lon, self._position_comment(text), to_is=conf.beacon_is, **kwargs)
+        await self.station.send_position(lat, lon, self._position_comment(text), to_is=to_is, **kwargs)
 
     async def set_radio_frequency(self, mhz: float | None) -> None:
         """Tune a radio with a built-in KISS TNC (VR-N76, UV-PRO, GA-5WB, firmware 0.7.11+) to `mhz`, or (None)
@@ -1001,6 +1019,9 @@ class Engine:
     # ─── APRS messages ────────────────────────────────────────────────────
 
     def _on_message(self, message: dict[str, Any]) -> None:
+        if ota.is_bot(message["from"]):
+            self._ota_in(message)
+            return
         if thursday.is_server(message["from"]) or thursday.is_group_text(message.get("text", "")):
             self._thursday_in(message)
             return
@@ -1324,6 +1345,108 @@ class Engine:
         self.thursday_joined = 0.0
         self._thursday_add({"time": time.time(), "from": str(self.me), "text": msg.text, "kind": "leave",
                             "msg_no": msg.msg_id, "via": via})
+
+    # ─── APRS On The Air (the OTA bot) ─────────────────────────────────────
+
+    def _ota_in(self, message: dict[str, Any]) -> None:
+        """An answer of the OTA bot: kept in its own feed; the ops and our own op follow it, and when it asks
+        for our position report, the position goes out at once."""
+        now = message.get("received_at") or time.time()
+        text = message.get("text", "").strip()
+        for k in [k for k, t in self._ota_recent.items() if now - t > OTA_DUPLICATE_SECONDS]:
+            del self._ota_recent[k]
+        if text in self._ota_recent:  # the same answer by radio and over the internet
+            return
+        self._ota_recent[text] = now
+        self._ota_read(text, now)
+        happened = ota.follow(self.ota_state, text, now, str(self.me))
+        machine = text.split(" ", 1)[0].upper() in ("CQ!", "INFO!", "CHASERS!", "TIME!")
+        self._ota_add({"time": now, "from": message["from"], "text": text, "kind": "data" if machine else "in",
+                       "via": message.get("via")})
+        if happened == "beacon":
+            self._spawn(self._ota_beacon(self.ota_state.awaiting_beacon))
+
+    def _ota_read(self, text: str, now: float) -> None:
+        """The ops on the air, from the bot's CQ! and INFO! answers (and "OK1ABC-7: <what the op is>")."""
+        head, sep, rest = text.partition(": ")
+        if sep and head.upper() in self.ota_ops and rest.strip():
+            self.ota_ops[head.upper()].description = rest.strip()
+        page = ota.parse_cq(text, now)
+        if page:
+            if page.number == 1:
+                self.ota_ops = {}
+            self.ota_ops.update({op.station: op for op in page.items})
+            self.ota_ops_heard = now
+        elif text.lower().startswith("no ops on the air"):
+            self.ota_ops, self.ota_ops_heard = {}, now
+        info = ota.parse_info(text, now)
+        if info:
+            station, kind, value = info
+            if kind == "nil":
+                self.ota_ops.pop(station, None)
+                for key in [k for k in self.ota_ops if ota.base_call(k) == ota.base_call(station)]:
+                    del self.ota_ops[key]
+            elif kind == "desc":
+                self.ota_ops.setdefault(station, ota.Op(station, heard=now)).description = str(value)
+            elif isinstance(value, ota.Op):
+                old = self.ota_ops.get(station)
+                value.description = old.description if old else ""
+                self.ota_ops[station] = value
+
+    async def _ota_beacon(self, why: str) -> None:
+        """The position report the bot asked for, from this very station: by radio only for our own op
+        (the bot takes a host's beacon only from RF), as the settings say for a chase."""
+        position = self.my_position()
+        note = "ota_no_position"
+        if position and not self.exclusive_mode:
+            try:
+                await self._send_own_position(*position, to_is=False if why == "HOST" else None)
+                note = "ota_beacon_sent"
+            except (TransmitRefused, ConnectionError) as err:
+                _LOGGER.debug("OTA beacon not sent: %s", err)
+                note = "ota_beacon_failed"
+        self._ota_add({"time": time.time(), "from": str(self.me), "text": "", "kind": "note", "note": note})
+
+    def _ota_add(self, entry: dict[str, Any]) -> None:
+        self.ota.append(entry)
+        self._schedule_save()
+        self._emit("ota", {"entry": entry})
+
+    def ota_wait(self, text: str, now: float | None = None) -> float:
+        """Seconds before the bot would answer this command again (0: now)."""
+        return self.ota_limiter.wait(ota.command_of(text), now or time.time())
+
+    def ota_hosting(self, now: float | None = None) -> bool:
+        return self.ota_state.hosting and self.ota_state.host_until > (now or time.time())
+
+    async def send_ota(self, text: str, via: str = "both") -> dict[str, Any]:
+        """A command to the OTA bot. HOST and QSL go by radio whatever `via` says: the bot takes them from RF
+        only. A command the bot would not answer now (its rate limits) is not sent."""
+        self._not_in_bbs_mode()
+        text = " ".join(text.split())
+        if not text:
+            raise ValueError("Empty message")
+        command = ota.command_of(text)
+        now = time.time()
+        wait = self.ota_limiter.wait(command, now)
+        if wait:
+            raise ValueError(f"The OTA bot would not answer {command} now; wait {int(wait // 60) + 1} min")
+        if command in ota.RF_ONLY:
+            if not self.station.tx_enabled:
+                raise TransmitRefused("Transmitting is off")
+            via = "radio"
+        msg = await self.station.send_message(ota.BOT, text, via=via)
+        self.ota_limiter.note(command, now)
+        state = self.ota_state
+        words = text.split()
+        if command == "QSL" and len(words) > 1:
+            target = words[1].lstrip("@")
+            state.chasers = [c for c in state.chasers if ota.base_call(c) != ota.base_call(target)]
+        elif text.startswith("@") and state.hosting and len(words) > 1 and words[1].upper() == "QSL":
+            state.chasers = [c for c in state.chasers if ota.base_call(c) != ota.base_call(words[0][1:])]
+        self._ota_add({"time": now, "from": str(self.me), "text": msg.text, "kind": "out", "msg_no": msg.msg_id,
+                       "via": via})
+        return msg.as_dict()
 
     def _on_connection_state(self, connected: bool) -> None:
         self._on_update()
