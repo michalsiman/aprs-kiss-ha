@@ -225,10 +225,16 @@ class State:
     chasing: str = ""  # the host we called and wait on for the QSL
     chasers: list[str] = field(default_factory=list)  # relayed to us, waiting on our QSL, longest first
     awaiting_beacon: str = ""  # "HOST" or "CHASE": the bot asked for our position report
+    worked: dict[str, float] = field(default_factory=dict)  # hosts whose QSL we got (base call: when)
+
+    def has_worked(self, station: str, now: float) -> bool:
+        """We have this host's QSL from its op now on the air (an op lasts two hours at most)."""
+        when = self.worked.get(base_call(station))
+        return when is not None and now - when < MAX_OP_MINUTES * 60
 
     def as_dict(self) -> dict:
         return {"hosting": self.hosting, "host_until": self.host_until, "host_started": self.host_started,
-                "chasing": self.chasing, "chasers": list(self.chasers)}
+                "chasing": self.chasing, "chasers": list(self.chasers), "worked": dict(self.worked)}
 
     @classmethod
     def from_dict(cls, data: dict | None, now: float) -> State:
@@ -240,6 +246,9 @@ class State:
         s.host_started = float(data.get("host_started") or 0) if s.hosting else 0.0
         s.chasers = [str(c) for c in data.get("chasers") or []] if s.hosting else []
         s.chasing = str(data.get("chasing") or "")
+        worked = data.get("worked") if isinstance(data.get("worked"), dict) else {}
+        s.worked = {str(c): float(t) for c, t in worked.items()
+                    if isinstance(t, (int, float)) and now - t < MAX_OP_MINUTES * 60}
         return s
 
 
@@ -297,6 +306,7 @@ def follow(state: State, text: str, now: float, me: str) -> str | None:
     if de:
         call, _grid, _text, qsl = de
         if qsl:
+            state.worked[base_call(call)] = now
             if base_call(call) == base_call(state.chasing):
                 state.chasing = ""
             return "qsl"
@@ -307,3 +317,67 @@ def follow(state: State, text: str, now: float, me: str) -> str | None:
         state.host_until = now + int(m.group(1)) * 60
         return "time"
     return None
+
+
+# ─── the log: every QSO and award kept (never cleared), and what it adds up to ───
+
+_AWARD = re.compile(r"^you earned (.+?)!", re.IGNORECASE)
+
+
+def award_of(text: str) -> str | None:
+    """'You earned First APRS-IS QSO! aprsota.org/...' → 'First APRS-IS QSO'."""
+    m = _AWARD.match(text.strip())
+    return m.group(1).strip() if m else None
+
+
+def qso(now: float, role: str, station: str, text: str = "", grid: str | None = None,
+        where: tuple[float, float] | None = None, here: tuple[float, float] | None = None) -> dict:
+    """One QSO for the log. role: "chase" (we called a host and got its QSL) or "host" (on our op, we sent a
+    chaser our QSL). The distance from where we were, when both places are known."""
+    from .tracker import distance_m  # noqa: PLC0415
+
+    where = where or grid_to_latlon(grid)
+    km = round(distance_m(*here, *where) / 1000, 1) if here and where else None
+    return {"time": now, "role": role, "station": station.upper(), "grid": grid or "", "km": km,
+            "text": text.strip()}
+
+
+def log_from_feed(feed, here: tuple[float, float] | None = None) -> tuple[list[dict], list[dict]]:
+    """QSOs and awards found in the talk with the bot (for a log that did not exist yet: what is still in the
+    feed comes in)."""
+    log: list[dict] = []
+    awards: list[dict] = []
+    grids: dict[str, str] = {}
+    for e in feed:
+        text, now = str(e.get("text", "")), float(e.get("time", 0) or 0)
+        page = parse_cq(text, now)
+        if page:
+            grids.update({base_call(op.station): op.grid for op in page.items if op.grid})
+        if e.get("kind") == "out":
+            if command_of(text) == "QSL" and len(text.split()) > 1:
+                words = text.split()
+                call = words[1].lstrip("@")
+                log.append(qso(now, "host", call, " ".join(words[2:]), grids.get(base_call(call)), here=here))
+            continue
+        de = parse_de(text)
+        if de and de[3]:
+            log.append(qso(now, "chase", de[0], de[2], grids.get(base_call(de[0])), here=here))
+        elif de and de[1]:
+            grids[base_call(de[0])] = de[1]
+        name = award_of(text)
+        if name:
+            awards.append({"time": now, "name": name})
+    return log, awards
+
+
+def stats(log: list[dict], now: float, day_start: float) -> dict:
+    """What the log adds up to: QSOs (all, as a chaser, on our ops, today), different stations, the furthest."""
+    far = max((q for q in log if q.get("km") is not None), key=lambda q: q["km"], default=None)
+    return {
+        "total": len(log),
+        "chased": sum(1 for q in log if q.get("role") == "chase"),
+        "hosted": sum(1 for q in log if q.get("role") == "host"),
+        "stations": len({base_call(q.get("station", "")) for q in log}),
+        "today": sum(1 for q in log if q.get("time", 0) >= day_start),
+        "far": far,
+    }

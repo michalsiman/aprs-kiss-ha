@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.2] - 2026-11-30
+
+- Core synced with the app's 1.15.1 beta: the APRS OTA log (every QSO and the bot's awards kept in the engine's
+  state), ops already worked and the bot's unread answers remembered; TAK understands ATAK with the UV-CORE plugin
+  (BTECH UV-PRO radios); the app's new settings (aprs.fi map symbols, *Use a TNC*, trail colours) are carried in the
+  config, the panel keeps its own look.
+
 ## [0.7.1] - 2026-11-29
 
 Everything from the 0.7.0 pre-release (heard stations kept over a restart, how old the stations shown may be, tags

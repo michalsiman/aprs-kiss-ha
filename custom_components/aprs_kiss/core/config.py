@@ -20,7 +20,7 @@ from .ax25 import Address
 _LOGGER = logging.getLogger(__name__)
 
 APP_NAME = "aprs-kiss"
-VERSION = "1.14.0"
+VERSION = "1.15.1"
 # A beta (a pre-release on GitHub, tag vX.Y.Z-beta): betas take the next patch numbers (1.0.1, 1.0.2 …),
 # the next stable release a higher minor one (1.1.0), so updating always goes up.
 BETA = False
@@ -33,6 +33,7 @@ class Config:
     """Everything the user can set. Field names match the Home Assistant integration."""
 
     # TNC
+    tnc_enabled: bool = True  # off: no TNC at all ("None"), its settings kept for later (APRS-IS only, say)
     connection: str = "tcp"  # a transport registered in connection.py ("direwolf": the sound-card modem)
     direwolf_adevice: str = ""  # Direwolf's ADEVICE ("plughw:1,0"); "" = the system's default sound card
     direwolf_ptt: str = ""  # "" = VOX, "CM108" (the sound card's GPIO), "RTS:/dev/ttyUSB0", "DTR:COM3"
@@ -88,6 +89,8 @@ class Config:
     monitor_internet: bool = True  # the frame monitor also shows APRS-IS lines ([IS])
     map_muted: bool = False  # map tiles faded, so the station labels stand out
     map_tag_colors: bool = True  # tags coloured by how a station was heard (ours red, tracked blue); off: all white
+    map_aprs_symbols: bool = True  # the map's station icons from the aprs.fi set; off: the old emoji
+    trail_colors: str = ""  # a trail colour per station, "OK1ABC-9=#1E88E5,..." (its trail then always drawn)
     map_trails: bool = False  # the map draws where each moving station went in the last half hour
     map_files: str = ""  # imported offline maps (MBTiles, PMTiles, …), one path per line
     map_imported: bool = True  # offline: the imported map (when there is one) over the bundled one
@@ -122,6 +125,7 @@ class Config:
     tak_callsign: str = ""  # TAK callsign shown to others; empty = the station callsign
     tak_team: str = "Cyan"
     tak_role: str = "Team Member"
+    tak_uvcore: bool = True  # also in the UV-CORE plugin's packets (ATAK with a BTECH UV-PRO): heard, answered, sent
     tak_interval_min: int = 2  # own position every N minutes (0 = only when asked)
     vara_host: str = ""  # VARA FM's address for the terminal (empty = no VARA)
     vara_port: int = 8300  # its command port; the data port is the next one
