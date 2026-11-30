@@ -20,7 +20,7 @@ from .ax25 import Address
 _LOGGER = logging.getLogger(__name__)
 
 APP_NAME = "aprs-kiss"
-VERSION = "1.16.4"
+VERSION = "1.16.5"
 # A beta (a pre-release on GitHub, tag vX.Y.Z-beta): betas take the next patch numbers (1.0.1, 1.0.2 …),
 # the next stable release a higher minor one (1.1.0), so updating always goes up.
 BETA = True
@@ -299,8 +299,8 @@ class Config:
                     value = value if isinstance(value, bool) else str(value).lower() in ("1", "true", "yes", "on")
                 elif isinstance(default, int):
                     value = int(value)
-                elif f.name in ("latitude", "longitude"):
-                    value = float(value)
+                elif isinstance(default, float) or f.name in ("latitude", "longitude"):
+                    value = float(value)  # a float came back from JSON as a string would compare as text
                 else:
                     value = str(value)
             except (TypeError, ValueError):
