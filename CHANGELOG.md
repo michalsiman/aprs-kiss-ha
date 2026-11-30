@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.9.0] - 2026-11-30
+
+- **APRS OTA log as ADIF**: the log's *Export ADIF* downloads an .adi file for other logbooks (times in UTC, mode
+  PKT, SIG APRSOTA, callsigns without the SSID); tick *Band 2 m* to fill in the band (no frequency: it differs by
+  region, and a QSO may have gone over the internet).
+- **Worked once per op**: an op is ticked *Worked* only for the host's op on the air now; a host worked in an
+  earlier op shows *in the log <date>*.
+- Czech: "V éteru" instead of "Na vzduchu", *Zahájit operaci*, *Prodloužit operaci*.
+- Core synced with the app's 1.16.0.
+
 ## [0.8.3] - 2026-11-30
 
 - **The locator grid on the map**: the layers menu › *Locator grid (QTH)* – faint red lines of the Maidenhead

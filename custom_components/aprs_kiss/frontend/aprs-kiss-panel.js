@@ -180,7 +180,7 @@ Object.assign(TEXTS.en, {
   otaHostNote: 'Hosting works by radio only: the command and your position go over RF (rule 3). Transmit must be on and your position known (GPS or typed in). The op runs 60 minutes, each QSO adds time, at most 2 hours.',
   otaStay: '+30 min', otaStayTip: 'Stay on the air 30 minutes longer (2 hours at most)', otaChasers: 'Waiting', otaChasersTip: 'Ask who waits for your QSL',
   otaDone: 'End', otaDoneTitle: 'End the op', otaDoneHint: 'Sign-off for the log (optional)', otaRefresh: 'Who is on the air', otaOnAir: 'On the air: {n}',
-  otaLeft: '{m} min left', otaInfoTip: 'Ask the bot about this op', otaChase: 'Chase', otaWorked: 'Worked', otaLogTitle: 'OTA log',
+  otaLeft: '{m} min left', otaInfoTip: 'Ask the bot about this op', otaChase: 'Chase', otaWorked: 'Worked', otaInLog: 'in the log {date}', otaLogTitle: 'OTA log', otaAdif: 'Export ADIF', otaAdif2m: 'Band 2 m',
   otaLogEmpty: 'No QSO yet. Each QSL is written here by itself.', otaStatTotal: 'QSOs', otaStatChased: 'Chased', otaStatHosted: 'On my ops',
   otaStatStations: 'Stations', otaStatToday: 'Today', otaStatFar: 'Furthest: {km} km ({call})', otaAwards: 'Awards', otaRoleChase: 'I chased this op',
   otaRoleHost: 'On my op', otaChaseTitle: 'Chase {call}', otaChaseHint: 'A short greeting (optional), e.g. where you are',
@@ -194,12 +194,12 @@ Object.assign(TEXTS.en, {
 });
 Object.assign(TEXTS.cs, {
   ota: 'APRS OTA', otaIdle: 'Nejsi v žádné operaci', otaHosting: 'Vysíláš · zbývá {t}', otaChasing: 'Voláš {call} · čekáš na QSL',
-  otaBeacon: 'Bot čeká na tvou polohu – pošle se sama', otaHost: 'Vysílat operaci', otaHostGo: 'Jít na vzduch',
+  otaBeacon: 'Bot čeká na tvou polohu – pošle se sama', otaHost: 'Vysílat operaci', otaHostGo: 'Zahájit operaci',
   otaHostHint: 'Popis operace (nepovinné): kopec, rádio, anténa…',
   otaHostNote: 'Operace jde vést jen přes rádio: příkaz i poloha jdou rádiem (pravidlo č. 3). Musí být zapnuté vysílání a známá poloha (GPS nebo zadaná). Operace trvá 60 minut, každé spojení přidá čas, nejvýš 2 hodiny.',
-  otaStay: '+30 min', otaStayTip: 'Zůstat na vzduchu o 30 minut déle (nejvýš 2 hodiny)', otaChasers: 'Čekající', otaChasersTip: 'Zjistit, kdo čeká na tvoje QSL',
-  otaDone: 'Ukončit', otaDoneTitle: 'Ukončit operaci', otaDoneHint: 'Rozloučení do logu (nepovinné)', otaRefresh: 'Kdo vysílá', otaOnAir: 'Na vzduchu: {n}',
-  otaLeft: 'zbývá {m} min', otaInfoTip: 'Zeptat se bota na tuto operaci', otaChase: 'Volat', otaWorked: 'Spojeno', otaLogTitle: 'Deník spojení OTA',
+  otaStay: '+30 min', otaStayTip: 'Prodloužit operaci o 30 minut (nejvýš na 2 hodiny)', otaChasers: 'Čekající', otaChasersTip: 'Zjistit, kdo čeká na tvoje QSL',
+  otaDone: 'Ukončit', otaDoneTitle: 'Ukončit operaci', otaDoneHint: 'Rozloučení do logu (nepovinné)', otaRefresh: 'Kdo vysílá', otaOnAir: 'V éteru: {n}',
+  otaLeft: 'zbývá {m} min', otaInfoTip: 'Zeptat se bota na tuto operaci', otaChase: 'Volat', otaWorked: 'Spojeno', otaInLog: 'v deníku {date}', otaLogTitle: 'Deník spojení OTA', otaAdif: 'Export do ADIF', otaAdif2m: 'Pásmo 2 m',
   otaLogEmpty: 'Zatím žádné spojení. Každé QSL se sem zapíše samo.', otaStatTotal: 'Spojení', otaStatChased: 'Volal jsem', otaStatHosted: 'Moje operace',
   otaStatStations: 'Stanic', otaStatToday: 'Dnes', otaStatFar: 'Nejdál: {km} km ({call})', otaAwards: 'Ocenění', otaRoleChase: 'Volal jsem tuto operaci',
   otaRoleHost: 'Na mé operaci', otaChaseTitle: 'Volat {call}', otaChaseHint: 'Krátký pozdrav (nepovinné), např. odkud voláš',
@@ -208,7 +208,7 @@ Object.assign(TEXTS.cs, {
   otaEmpty: 'Zatím žádné zprávy s botem OTA.', otaCommand: 'Příkaz pro bota OTA (PING, HELP, INFO…)', otaAsk: 'Zeptat se znovu (CQ!)',
   otaAbout: 'APRS On The Air (aprsota.org): jedna stanice vysílá z kopce, parku nebo odkudkoli a ostatní ji volají APRS zprávami přes bota OTA, který každé spojení zapíše a ukáže na mapě. Bez účtu, nic se neinstaluje.',
   otaRules: 'Pravidla: buď milý, bav se a kdo operaci vede, vysílá i přijímá rádiem. Volat se dá i přes internet. Bot odpovídá jedné značce jen tak často; nepošle se nic, na co by neodpověděl.',
-  otaSite: 'Operace na vzduchu', otaHandbook: 'Příručka', close: 'Zavřít',
+  otaSite: 'Operace v éteru', otaHandbook: 'Příručka', close: 'Zavřít',
   otaNote: { ota_beacon_sent: 'Poloha odeslána', ota_beacon_failed: 'Poloha neodeslána (vysílání vypnuté nebo bez spojení)', ota_no_position: 'Poloha není známá: nastav ji v Nastavení nebo počkej na GPS' },
 });
 
@@ -1768,7 +1768,7 @@ AprsKissPanel.prototype._renderOta = function renderOta(main) {
         const now = Date.now() / 1000;
         d.querySelector('.d-ops').innerHTML = `<h3>${fillIn(t.otaOnAir, { n: x.ops.length })}${x.ops_heard ? ' · ' + time(x.ops_heard) : ''}</h3>
           <div style="max-height:60vh;overflow:auto">${x.ops.length ? x.ops.map((op) => `<div class="list-row"><div class="grow">
-            <b style="${x.chasing && op.station.split('-')[0] === x.chasing.split('-')[0] ? 'color:var(--primary-color)' : ''}">${esc(op.station)}</b>${op.worked ? ` <span class="ok">✓ ${t.otaWorked}</span>` : ''}
+            <b style="${x.chasing && op.station.split('-')[0] === x.chasing.split('-')[0] ? 'color:var(--primary-color)' : ''}">${esc(op.station)}</b>${op.worked ? ` <span class="ok">✓ ${t.otaWorked}</span>` : op.logged ? ` <small>${t.otaInLog.replace('{date}', new Date(op.logged * 1000).toLocaleDateString())}</small>` : ''}
             <small>${[op.grid, op.km != null ? `${op.km} km` : '', op.left != null ? fillIn(t.otaLeft, { m: op.left }) : '', op.description].filter(Boolean).map(esc).join(' · ')}</small></div>
             <button class="btn secondary d-info" data-s="${esc(op.station)}" title="${t.otaInfoTip}">ⓘ</button>
             <button class="btn ${op.worked ? 'secondary' : ''} d-chase" data-s="${esc(op.station)}">${t.otaChase}</button></div>`).join('') : `<div class="hint">${t.otaNone}</div>`}</div>
@@ -1792,8 +1792,19 @@ AprsKissPanel.prototype._renderOta = function renderOta(main) {
       ${x.awards.length ? `<h3 style="margin-top:8px">🏆 ${t.otaAwards}</h3>${[...x.awards].reverse().map((a) => `<div class="list-row">${esc(a.name)} <small>${new Date(a.time * 1000).toLocaleDateString()}</small></div>`).join('')}` : ''}
       ${[...x.log].reverse().map((e) => `<div class="list-row"><span title="${e.role === 'chase' ? t.otaRoleChase : t.otaRoleHost}">${e.role === 'chase' ? '↗' : '📡'}</span><div class="grow"><b>${esc(e.station)}</b>${e.grid ? ' ' + esc(e.grid) : ''}${e.km ? ` · ${Math.round(e.km)} km` : ''}
         <small>${new Date(e.time * 1000).toLocaleString()}${e.text ? ' · ' + esc(e.text) : ''}</small></div></div>`).join('')}</div>
-      <div class="row" style="justify-content:flex-end"><button class="btn secondary close">${t.close}</button></div>`,
-    (d, close) => d.querySelector('.close').addEventListener('click', close));
+      <div class="row" style="justify-content:flex-end">${x.log.length ? `<label style="display:flex;align-items:center;gap:4px"><input type="checkbox" class="adif-2m">${t.otaAdif2m}</label><button class="btn secondary adif">💾 ${t.otaAdif}</button>` : ''}<button class="btn secondary close">${t.close}</button></div>`,
+    (d, close) => {
+      d.querySelector('.close').addEventListener('click', close);
+      d.querySelector('.adif')?.addEventListener('click', async () => {  // the log as an .adi file for other logbooks
+        const r = await this._ws({ type: 'aprs_kiss/ota_adif', ...(d.querySelector('.adif-2m')?.checked ? { band: '2m' } : {}) });
+        if (!r) return;
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(new Blob([r.adif], { type: 'text/plain' }));
+        a.download = `${r.call || 'APRS'}_APRSOTA_${new Date().toISOString().slice(0, 10)}.adi`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+      });
+    });
   });
   const send = async () => {
     const input = q('.o-text');

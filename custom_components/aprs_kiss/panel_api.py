@@ -63,7 +63,10 @@ def ota_of(hub, now: float) -> dict[str, Any]:
     st = hub.ota_state
     here = hub.my_position()
     ops = []
-    for op in sorted(hub.ota_ops.values(), key=lambda o: (st.has_worked(o.station, now), o.minutes_left(now) is None,
+    def worked(station: str) -> bool:  # a QSL from the op it has on the air now (a chaser scores once per op)
+        return st.has_worked(station, now, hub.ota_ops.get(station))
+
+    for op in sorted(hub.ota_ops.values(), key=lambda o: (worked(o.station), o.minutes_left(now) is None,
                                                          o.minutes_left(now) or 0)):
         left = op.minutes_left(now)
         if left == 0:
@@ -71,7 +74,7 @@ def ota_of(hub, now: float) -> dict[str, Any]:
         where = (op.lat, op.lon) if op.lat is not None and op.lon is not None else ota.grid_to_latlon(op.grid)
         ops.append({"station": op.station, "grid": op.grid, "left": left, "description": op.description,
                     "km": round(distance_m(*here, *where) / 1000, 1) if here and where else None,
-                    "worked": st.has_worked(op.station, now)})
+                    "worked": worked(op.station), "logged": hub.ota_logged(op.station)})
     day = time.localtime(now)
     feed = [{**e, "state": hub.message_state(e.get("msg_no"))} if e.get("msg_no") else e for e in hub.ota]
     return {
@@ -300,6 +303,15 @@ def register(hass: HomeAssistant, hub_of) -> None:
         hub_of(hass, msg.get("entry_id")).ota_read()
         connection.send_result(msg["id"], {})
 
+    @websocket_api.websocket_command({vol.Required("type"): "aprs_kiss/ota_adif", vol.Optional("band"): vol.In(["2m"]),
+                                      vol.Optional("entry_id"): str})
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_ota_adif(hass, connection, msg):
+        """The OTA log as ADIF, for other logbooks (the panel saves it as a file)."""
+        hub = hub_of(hass, msg.get("entry_id"))
+        connection.send_result(msg["id"], {"adif": hub.ota_adif(msg.get("band")), "call": ota.base_call(str(hub.me))})
+
     # ─── #APRSThursday ────────────────────────────────────────────────────
 
     @websocket_api.websocket_command({vol.Required("type"): "aprs_kiss/thursday_send", vol.Required("text"): str,
@@ -365,5 +377,5 @@ def register(hass: HomeAssistant, hub_of) -> None:
     for handler in (ws_extra, ws_set_mode, ws_bbs, ws_bbs_delete, ws_bbs_settings, ws_bbs_reload,
                     ws_tak_position, ws_tak_chat, ws_thursday_send, ws_thursday_leave, ws_spot_options,
                     ws_spot_build, ws_bulletin_send, ws_bulletin_stop, ws_bulletin_delete, ws_bulletin_read,
-                    ws_ota_send, ws_ota_read):
+                    ws_ota_send, ws_ota_read, ws_ota_adif):
         websocket_api.async_register_command(hass, handler)

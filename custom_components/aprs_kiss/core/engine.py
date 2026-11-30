@@ -1508,6 +1508,8 @@ class Engine:
             if page.number == 1:
                 self.ota_ops = {}
             self.ota_ops.update({op.station: op for op in page.items})
+            for op in page.items:
+                self.ota_state.op_heard(op)
             self.ota_ops_heard = now
         elif text.lower().startswith("no ops on the air"):
             self.ota_ops, self.ota_ops_heard = {}, now
@@ -1524,6 +1526,7 @@ class Engine:
                 old = self.ota_ops.get(station)
                 value.description = old.description if old else ""
                 self.ota_ops[station] = value
+                self.ota_state.op_heard(value)
 
     async def _ota_beacon(self, why: str) -> None:
         """The position report the bot asked for, from this very station: by radio only for our own op
@@ -1549,6 +1552,18 @@ class Engine:
         """The bot's answers (a chaser on our op, a QSL, an award…) that came since APRS OTA was last open;
         not its lists of ops or chasers, which the screen shows anyway."""
         return sum(1 for x in self.ota if x.get("kind") == "in" and x.get("time", 0) > self.ota_seen)
+
+    def ota_logged(self, station: str) -> float | None:
+        """When we last worked this host (its QSL, in the log), in any op; None when never."""
+        key = ota.base_call(station)
+        times = [q.get("time", 0) for q in self.ota_log if q.get("role") == "chase" and ota.base_call(str(q.get("station", ""))) == key]
+        return max(times) if times else None
+
+    def ota_adif(self, band: str | None = None) -> str:
+        """The QSO log as ADIF, for other logbooks; the band ("2m") only when asked."""
+        from .config import VERSION_LABEL  # noqa: PLC0415
+
+        return ota.to_adif(self.ota_log, str(self.me), "APRS & Packet", VERSION_LABEL, band)
 
     def ota_read(self) -> None:
         if self.ota_unread():

@@ -80,6 +80,11 @@ class Op:
         return max(0, self.minutes - int((now - self.heard) // 60))
 
     @property
+    def end(self) -> float | None:
+        """When the op goes off the air (our clock), as last heard; None when not known."""
+        return None if self.minutes is None or not self.heard else self.heard + self.minutes * 60
+
+    @property
     def url(self) -> str:
         return f"{SITE}/{base_call(self.station)}"
 
@@ -226,15 +231,43 @@ class State:
     chasers: list[str] = field(default_factory=list)  # relayed to us, waiting on our QSL, longest first
     awaiting_beacon: str = ""  # "HOST" or "CHASE": the bot asked for our position report
     worked: dict[str, float] = field(default_factory=dict)  # hosts whose QSL we got (base call: when)
+    op_end: dict[str, float] = field(default_factory=dict)  # each host's op: when it goes off the air, as last heard
+    op_since: dict[str, float] = field(default_factory=dict)  # a host's new op began after this (its last one ended)
 
-    def has_worked(self, station: str, now: float) -> bool:
-        """We have this host's QSL from its op now on the air (an op lasts two hours at most)."""
-        when = self.worked.get(base_call(station))
-        return when is not None and now - when < MAX_OP_MINUTES * 60
+    def op_heard(self, op: Op) -> None:
+        """Note when a host's op ends; an end an hour or more past the last one, heard after that one went by,
+        is a new op (a STAY adds at most an hour to the same op: 60 minutes to 120)."""
+        end = op.end
+        if end is None:
+            return
+        key = base_call(op.station)
+        last = self.op_end.get(key)
+        if last is not None and op.heard > last and end - last >= (MAX_OP_MINUTES - OP_MINUTES - 1) * 60:
+            self.op_since[key] = last
+        self.op_end[key] = end
+
+    def has_worked(self, station: str, now: float, op: Op | None = None) -> bool:
+        """We have this host's QSL from the op it has on the air now: a chaser scores once per op, and again in
+        the host's next op. An op runs 60 minutes (STAY: up to 120), so a QSL more than 120 minutes before its
+        end was in an earlier op, one within its last 60 minutes in this one; between, unless we saw the
+        earlier op end, it counts as this one. Without the op's end: the last two hours."""
+        key = base_call(station)
+        when = self.worked.get(key)
+        if when is None:
+            return False
+        end = op.end if op is not None else None
+        if end is None:
+            return now - when < MAX_OP_MINUTES * 60
+        if when < end - MAX_OP_MINUTES * 60:
+            return False
+        if when >= end - OP_MINUTES * 60:
+            return True
+        return when >= self.op_since.get(key, 0.0)
 
     def as_dict(self) -> dict:
         return {"hosting": self.hosting, "host_until": self.host_until, "host_started": self.host_started,
-                "chasing": self.chasing, "chasers": list(self.chasers), "worked": dict(self.worked)}
+                "chasing": self.chasing, "chasers": list(self.chasers), "worked": dict(self.worked),
+                "op_end": dict(self.op_end), "op_since": dict(self.op_since)}
 
     @classmethod
     def from_dict(cls, data: dict | None, now: float) -> State:
@@ -247,8 +280,13 @@ class State:
         s.chasers = [str(c) for c in data.get("chasers") or []] if s.hosting else []
         s.chasing = str(data.get("chasing") or "")
         worked = data.get("worked") if isinstance(data.get("worked"), dict) else {}
+        # an op lasts two hours at most: older ones say nothing about the ops on the air now
         s.worked = {str(c): float(t) for c, t in worked.items()
                     if isinstance(t, (int, float)) and now - t < MAX_OP_MINUTES * 60}
+        for name in ("op_end", "op_since"):
+            got = data.get(name) if isinstance(data.get(name), dict) else {}
+            setattr(s, name, {str(c): float(t) for c, t in got.items()
+                              if isinstance(t, (int, float)) and now - t < 2 * MAX_OP_MINUTES * 60})
         return s
 
 
@@ -337,9 +375,11 @@ def qso(now: float, role: str, station: str, text: str = "", grid: str | None = 
     from .tracker import distance_m  # noqa: PLC0415
 
     where = where or grid_to_latlon(grid)
+    from .locgrid import name as locator  # noqa: PLC0415
+
     km = round(distance_m(*here, *where) / 1000, 1) if here and where else None
     return {"time": now, "role": role, "station": station.upper(), "grid": grid or "", "km": km,
-            "text": text.strip()}
+            "text": text.strip(), "my_grid": locator(*here, 6) if here else ""}
 
 
 def log_from_feed(feed, here: tuple[float, float] | None = None) -> tuple[list[dict], list[dict]]:
@@ -381,3 +421,51 @@ def stats(log: list[dict], now: float, day_start: float) -> dict:
         "today": sum(1 for q in log if q.get("time", 0) >= day_start),
         "far": far,
     }
+
+
+# ─── the log as ADIF (for other logbooks) ────────────────────────────────
+
+def _ascii(text: str) -> str:
+    """ADIF fields are ASCII: accents dropped (Plzeň → Plzen), anything else left out."""
+    import unicodedata  # noqa: PLC0415
+
+    plain = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode()
+    return " ".join("".join(ch for ch in plain if " " <= ch <= "~").split())
+
+
+def _field(name: str, value: object) -> str:
+    text = _ascii(str(value)) if value is not None else ""
+    return f"<{name}:{len(text)}>{text} " if text else ""
+
+
+def to_adif(log: list[dict], my_call: str, program: str = "APRS & Packet", version: str = "",
+            band: str | None = None) -> str:
+    """The QSO log in ADIF 3.1.4: one record a QSO, times in UTC, MODE PKT (APRS has no ADIF mode of its own),
+    the op as SIG APRSOTA (the host's call in SIG_INFO; MY_SIG for our own ops). Callsigns without the APRS SSID
+    (-7, -9…), which logbooks and QSL services do not take. The band only when asked ("2m"): an APRS OTA QSO may
+    have gone over the internet, and the APRS frequency differs by region, so no FREQ."""
+    import datetime as dt  # noqa: PLC0415
+
+    me = base_call(my_call)
+    out = [f"APRS OTA log of {me}, exported by {_ascii(program)}\n",
+           _field("ADIF_VER", "3.1.4"), _field("PROGRAMID", program), _field("PROGRAMVERSION", version),
+           _field("CREATED_TIMESTAMP", dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d %H%M%S")), "<EOH>\n\n"]
+    for q in sorted(log, key=lambda q: q.get("time", 0)):
+        station = str(q.get("station", "")).upper()
+        if not station or not q.get("time"):
+            continue
+        when = dt.datetime.fromtimestamp(float(q["time"]), dt.timezone.utc)
+        grid = q.get("grid") or ""
+        my_grid = q.get("my_grid") or ""
+        chase = q.get("role") == "chase"
+        rec = [_field("CALL", base_call(station)), _field("QSO_DATE", when.strftime("%Y%m%d")),
+               _field("TIME_ON", when.strftime("%H%M%S")), _field("BAND", band), _field("MODE", "PKT"),
+               _field("STATION_CALLSIGN", me), _field("OPERATOR", me),
+               _field("GRIDSQUARE", grid if _GRID.match(grid) else ""),
+               _field("MY_GRIDSQUARE", my_grid if _GRID.match(my_grid) else ""),
+               _field("DISTANCE", q.get("km")),
+               _field("SIG" if chase else "MY_SIG", "APRSOTA"),
+               _field("SIG_INFO" if chase else "MY_SIG_INFO", station if chase else my_call.upper()),
+               _field("COMMENT", q.get("text") or ""), "<EOR>\n"]
+        out.append("".join(rec))
+    return "".join(out)
