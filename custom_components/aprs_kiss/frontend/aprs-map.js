@@ -145,7 +145,7 @@ export function locName(lat, lon, chars) {
 }
 
 /** Lines ([[lat, lon], [lat, lon]]) and names ([lat, lon, name] at the top left of each square's part in view). */
-export function locGrid(south, west, north, east, chars) {
+export function locGrid(south, west, north, east, chars, labelW = 0, labelH = 0) {
   south = Math.max(-85, south); north = Math.min(85, north); west = Math.max(-180, west); east = Math.min(180, east);
   if (south >= north || west >= east) return { lines: [], labels: [] };
   const [dlon, dlat] = LOC_SIZES[chars];
@@ -163,6 +163,9 @@ export function locGrid(south, west, north, east, chars) {
     for (let j = 0; j < rows; j++) {
       const lon = lon0 + i * dlon;
       const lat = lat0 + j * dlat;
+      // a name moved in to the view's edge only where it fits before the next square's line (locgrid.py)
+      if (lon < west && lon + dlon - west < labelW) continue;
+      if (lat + dlat > north && north - lat < labelH) continue;
       labels.push([Math.min(lat + dlat, north), Math.max(lon, west), locName(lat + dlat / 2, lon + dlon / 2, chars)]);
     }
   }
@@ -200,6 +203,10 @@ const RINGS = [54, 78, 104, 132, 160];
 const DIRECTIONS = 12;
 const SAME_PX = 10;
 const MIN_SPREAD_ZOOM = 9;
+/** Markers are spread only from a scale of 500 m in (declutter.py spreads): the scale bar's 90 px under 1 km. */
+export function spreads(zoom, lat) {
+  return 156543.03392 * Math.cos(Math.max(-85, Math.min(85, lat)) * Math.PI / 180) / 2 ** zoom * 90 < 1000;
+}
 const OFFSETS = (() => {
   const out = [[0, 0]];
   RINGS.forEach((r, ring) => {
@@ -386,7 +393,9 @@ export class StationMap {
     const view = this.map.getBounds();
     const wide = view.pad(0.5);  // the lines a bit around: a small pan shows them at once
     const { lines } = locGrid(wide.getSouth(), wide.getWest(), wide.getNorth(), wide.getEast(), chars);
-    const { labels } = locGrid(view.getSouth(), view.getWest(), view.getNorth(), view.getEast(), chars);
+    const degPx = 360 / (256 * 2 ** this.map.getZoom());  // a name's room (64 × 18 px) in degrees
+    const { labels } = locGrid(view.getSouth(), view.getWest(), view.getNorth(), view.getEast(), chars,
+      64 * degPx, 18 * degPx * Math.cos(this.map.getCenter().lat * Math.PI / 180));
     for (const line of lines) L.polyline(line, { color: '#D32F2F', opacity: 0.5, weight: 1.2, interactive: false }).addTo(this.grid);
     for (const [lat, lon, name] of labels) {
       L.marker([lat, lon], { interactive: false, keyboard: false,
@@ -461,7 +470,8 @@ export class StationMap {
     if (me && me.lat != null) wanted.push({ me: true, lat: me.lat, lon: me.lon, color: COLORS.me, via: this.prefs.tagColors === false ? 'none' : 'me', label: me.call, symbol: [me.symbol?.[0], me.symbol?.[1]] });
     const px = wanted.map((w) => { const p = map.project([w.lat, w.lon], zoom); return [p.x, p.y]; });
     const fixed = me && me.lat != null ? wanted.length - 1 : null;
-    const at = spread(px, zoom, fixed);
+    // further out than a 500 m scale every marker is where its station is, over each other, no lines
+    const at = spreads(zoom, map.getCenter().lat) ? spread(px, zoom, fixed) : px.map((p) => [...p]);
     this.markers.clearLayers();
     this.leaders.clearLayers();
     this.trails.clearLayers();

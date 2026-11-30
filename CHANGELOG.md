@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.1] - 2026-11-30
+
+- **Markers spread out only from a 500 m scale in**: further out every station's marker is where the station is,
+  over each other if so, without the grey lines.
+- The locator grid's names no longer run over each other at the map's edge.
+- Core synced with the app's 1.16.1 beta.
+
 ## [0.9.0] - 2026-11-30
 
 - **APRS OTA log as ADIF**: the log's *Export ADIF* downloads an .adi file for other logbooks (times in UTC, mode

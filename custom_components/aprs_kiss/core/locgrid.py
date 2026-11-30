@@ -27,12 +27,13 @@ def name(lat: float, lon: float, chars: int) -> str:
     return text
 
 
-def grid(south: float, west: float, north: float, east: float, chars: int):
+def grid(south: float, west: float, north: float, east: float, chars: int, label_w: float = 0.0, label_h: float = 0.0):
     """The lines and the names of the squares in a part of the map.
 
     Returns (lines, labels): lines as [((lat, lon), (lat, lon)), …], labels as [(lat, lon, name), …] at the top left
     corner of each square's part in view; no names when there would be more than MAX_CELLS squares, no lines when
-    more than MAX_LINES lines."""
+    more than MAX_LINES lines. label_w, label_h: a name's size in degrees – a name moved in to the view's edge is
+    left out when it would not fit before the next square's line (it would be written over that square's name)."""
     south, north = max(-85.0, south), min(85.0, north)
     west, east = max(-180.0, west), min(180.0, east)
     if south >= north or west >= east:
@@ -60,5 +61,9 @@ def grid(south: float, west: float, north: float, east: float, chars: int):
         for j in range(rows):
             lon, lat = lon0 + i * dlon, lat0 + j * dlat
             # at the top left corner of the part of the square on the map: seen also when the square goes on off it
+            if lon < west and lon + dlon - west < label_w:
+                continue  # moved in to the left edge, it would run into the next square's name
+            if lat + dlat > north and north - lat < label_h:
+                continue  # the same at the top edge
             labels.append((min(lat + dlat, north), max(lon, west), name(lat + dlat / 2, lon + dlon / 2, chars)))
     return lines, labels
