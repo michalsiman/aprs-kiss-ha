@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.9.4] - 2026-11-30
+
+- Core synced with the app's 1.16.4 beta.
+
 ## [0.9.3] - 2026-11-30
 
 - Core synced with the app's 1.16.3 beta.
