@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.9.2] - 2026-11-30
+
+- Core synced with the app's 1.16.2 beta.
+
 ## [0.9.1] - 2026-11-30
 
 - **Markers spread out only from a 500 m scale in**: further out every station's marker is where the station is,
