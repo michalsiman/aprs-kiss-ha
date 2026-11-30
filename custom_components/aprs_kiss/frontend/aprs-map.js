@@ -131,6 +131,44 @@ export function tagLine(e, fields, now, cs) {
   return bits.join(' · ') || null;
 }
 
+// The Maidenhead locator grid (as the app's locgrid.py): fields JN, squares JN69, subsquares JN69qr by the zoom.
+const LOC_SIZES = { 2: [20, 10], 4: [2, 1], 6: [2 / 24, 1 / 24] };
+export const locLevel = (zoom) => (zoom < 6 ? 2 : zoom < 11 ? 4 : 6);
+
+export function locName(lat, lon, chars) {
+  lon = Math.min(Math.max(lon + 180, 0), 359.999999);
+  lat = Math.min(Math.max(lat + 90, 0), 179.999999);
+  let text = String.fromCharCode(65 + Math.floor(lon / 20)) + String.fromCharCode(65 + Math.floor(lat / 10));
+  if (chars >= 4) text += Math.floor((lon % 20) / 2) + String(Math.floor(lat % 10));
+  if (chars >= 6) text += String.fromCharCode(97 + Math.floor((lon % 2) * 12)) + String.fromCharCode(97 + Math.floor((lat % 1) * 24));
+  return text;
+}
+
+/** Lines ([[lat, lon], [lat, lon]]) and names ([lat, lon, name] at the top left of each square's part in view). */
+export function locGrid(south, west, north, east, chars) {
+  south = Math.max(-85, south); north = Math.min(85, north); west = Math.max(-180, west); east = Math.min(180, east);
+  if (south >= north || west >= east) return { lines: [], labels: [] };
+  const [dlon, dlat] = LOC_SIZES[chars];
+  const lon0 = Math.floor((west + 180) / dlon) * dlon - 180;
+  const lat0 = Math.floor((south + 90) / dlat) * dlat - 90;
+  const cols = Math.ceil((east - lon0) / dlon);
+  const rows = Math.ceil((north - lat0) / dlat);
+  const lines = [];
+  const labels = [];
+  if (cols + rows > 400) return { lines, labels };
+  for (let i = 0; i <= cols; i++) { const lon = lon0 + i * dlon; if (lon >= west && lon <= east) lines.push([[south, lon], [north, lon]]); }
+  for (let j = 0; j <= rows; j++) { const lat = lat0 + j * dlat; if (lat >= south && lat <= north) lines.push([[lat, west], [lat, east]]); }
+  if (cols * rows > 600) return { lines, labels };
+  for (let i = 0; i < cols; i++) {
+    for (let j = 0; j < rows; j++) {
+      const lon = lon0 + i * dlon;
+      const lat = lat0 + j * dlat;
+      labels.push([Math.min(lat + dlat, north), Math.max(lon, west), locName(lat + dlat / 2, lon + dlon / 2, chars)]);
+    }
+  }
+  return { lines, labels };
+}
+
 export const FILTERS = ['weather', 'moving', 'repeater', 'road'];
 
 // how a station was heard in the last hour, for its tag's background (legend.py heard_via): radio only green,
@@ -330,13 +368,30 @@ export class StationMap {
     const map = this.map = L.map(el, { zoomControl: true, attributionControl: true, minZoom: 3 });
     this.base = L.layerGroup().addTo(map);
     this.basic = new BasicMap(L, map);
+    this.grid = L.layerGroup().addTo(map);  // the locator grid, under the stations
     this.trails = L.layerGroup().addTo(map);
     this.leaders = L.layerGroup().addTo(map);
     this.markers = L.layerGroup().addTo(map);
     this.data = { heard: [], me: null, track: [], tracked: new Set() };
     map.on('zoomend', () => this.draw());
-    map.on('moveend', () => { if (this.basic.lines._map) this.basic.refresh(); });
+    map.on('moveend', () => { if (this.basic.lines._map) this.basic.refresh(); this.drawGrid(); });
     this._toolbar();
+  }
+
+  drawGrid() {
+    const L = this.L;
+    this.grid.clearLayers();
+    if (!this.prefs.locators || !this.map._loaded) return;
+    const chars = locLevel(this.map.getZoom());
+    const view = this.map.getBounds();
+    const wide = view.pad(0.5);  // the lines a bit around: a small pan shows them at once
+    const { lines } = locGrid(wide.getSouth(), wide.getWest(), wide.getNorth(), wide.getEast(), chars);
+    const { labels } = locGrid(view.getSouth(), view.getWest(), view.getNorth(), view.getEast(), chars);
+    for (const line of lines) L.polyline(line, { color: '#D32F2F', opacity: 0.5, weight: 1.2, interactive: false }).addTo(this.grid);
+    for (const [lat, lon, name] of labels) {
+      L.marker([lat, lon], { interactive: false, keyboard: false,
+        icon: L.divIcon({ className: 'locg', html: name, iconSize: null, iconAnchor: [0, 0] }) }).addTo(this.grid);
+    }
   }
 
   savePrefs() { try { localStorage.setItem('aprs-kiss-map', JSON.stringify(this.prefs)); } catch { /* private mode */ } }
@@ -482,10 +537,11 @@ export class StationMap {
       const fields = new Set(this.prefs.tagFields || ['weather']);
       const check = (k, on, label) => `<button data-k="${k}" class="${on ? 'on' : ''}">${on ? '☑' : '☐'} ${esc(short(label))}</button>`;
       const tagItems = `<div class="mhead">${esc(t.tagsHead)}</div>` + TAG_FIELDS.map((f) => check('#' + f, fields.has(f), t['tag_' + f])).join('')
-        + check('!arrow', !!this.prefs.courseArrow, t.tagArrow);
+        + check('!arrow', !!this.prefs.courseArrow, t.tagArrow) + check('!grid', !!this.prefs.locators, t.locators);
       open(`<div class="mhead">${esc(t.mapSource)}</div>` + item('auto', short(t.mapAuto)) + item('online', short(t.mapOnline)) + item('imported', short(imported.length ? t.mapImported : t.mapNoImported), !imported.length) + item('basic', short(t.mapBasic)) + tags + tagItems,
         async (k) => {
           if (k === '!tags') { this.prefs.tagColors = !coloured; this.savePrefs(); menu.hidden = true; this.draw(); return; }
+          if (k === '!grid') { this.prefs.locators = !this.prefs.locators; this.savePrefs(); this.drawGrid(); menu.hidden = true; bar.querySelector('.b-src').click(); return; }
           if (k === '!arrow' || k.startsWith('#')) {  // the tags: changed at once, the menu stays open
             if (k === '!arrow') this.prefs.courseArrow = !this.prefs.courseArrow;
             else { const f = k.slice(1); if (fields.has(f)) fields.delete(f); else fields.add(f); this.prefs.tagFields = TAG_FIELDS.filter((x) => fields.has(x)); }
@@ -539,6 +595,7 @@ export const MAP_CSS = `
   .stm .tag.v-me { background: #D32F2F; color: #fff !important; }
   .stm .tag.v-tr { background: #1565C0; color: #fff !important; }
   .stm .tag.c-rf { color: #1565C0; } .stm .tag.c-is { color: #546E7A; } .stm .tag.c-tr { color: #E65100; } .stm .tag.c-me { color: #C62828; font-weight: 700; }
+  .locg { background: none; border: none; color: rgba(198,40,40,.8); font: 700 11px/1 Roboto, sans-serif; white-space: nowrap; padding: 2px 0 0 3px; pointer-events: none; }
   .stm .crs { position: absolute; left: -7px; top: -7px; width: 44px; height: 44px; text-align: center; font-size: 9px; line-height: 1; color: #C62828; pointer-events: none; }
   .stm .tag.v-me .fq, .stm .tag.v-tr .fq { color: #fff; }
   .stm .fq { font-size: 10px; font-weight: 700; } .stm .fq.b2 { color: #2E7D32; } .stm .fq.b70 { color: #C2185B; } .stm .fq.bx { color: #5D4037; } .stm .fq.wx { color: #0277BD; }

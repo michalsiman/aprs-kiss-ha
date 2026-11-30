@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.8.3] - 2026-11-30
+
+- **The locator grid on the map**: the layers menu › *Locator grid (QTH)* – faint red lines of the Maidenhead
+  locators with each square's name in its corner: fields (JN), squares (JN69) and, zoomed in, subsquares (JN69qr).
+- Core synced with the app's 1.15.4 beta.
+
 ## [0.8.2] - 2026-11-30
 
 - Core synced with the app's 1.15.3 beta: the engine records our own way (my_way.csv in the integration's folder,
