@@ -47,9 +47,11 @@ def is_bot(call: str) -> bool:
 
 def command_of(text: str) -> str:
     """The command a message to the bot is ("HOST", "CHASE", "CQ"…; "CHASE" for "@OK1ABC …", "" for none)."""
-    word = text.strip().split(" ", 1)[0].upper() if text.strip() else ""
+    words = text.upper().split()
+    word = words[0] if words else ""
     if word.startswith("@"):
-        return "CHASE"
+        # "@<chaser> QSL …" is a host's QSL (no rate limit), anything else after "@" a chase
+        return "QSL" if len(words) > 1 and words[1] == "QSL" else "CHASE"
     if word != "QRT?":
         word = word.rstrip("!")
     return SYNONYMS.get(word, word)

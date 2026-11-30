@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.10.1] - 2026-11-30
+
+- Core synced with the app's 1.17.1 beta (an APRSOTA host's "@CALL QSL" counts as a QSL, not a chase).
+
 ## [0.10.0] - 2026-11-30
 
 Everything from 0.9.1 – 0.9.5: markers spread only from 500 m in, locator names no longer overlap; core synced
