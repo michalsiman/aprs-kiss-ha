@@ -20,7 +20,7 @@ from .ax25 import Address
 _LOGGER = logging.getLogger(__name__)
 
 APP_NAME = "aprs-kiss"
-VERSION = "1.15.2"
+VERSION = "1.15.3"
 # A beta (a pre-release on GitHub, tag vX.Y.Z-beta): betas take the next patch numbers (1.0.1, 1.0.2 …),
 # the next stable release a higher minor one (1.1.0), so updating always goes up.
 BETA = True
@@ -62,6 +62,7 @@ class Config:
     tracker_still_minutes: int = 60  # smart: standing still, once in this many minutes
     offer_tracker: bool = True  # phone: you seem to be driving with the tracker off - offer to switch it on
     offer_tracker_skip_day: str = ""  # …but not on this day ("2026-11-27"): "Not today" was tapped
+    offer_tracker_off: bool = True  # the tracker on and standing for 1.5 hours: offer to switch it off
     road_alerts: bool = False  # while the tracker runs: warn about road incidents ahead…
     meet_alerts: bool = False  # …and about other moving stations ahead…
     road_alert_km: int = 5  # …this far
@@ -92,6 +93,7 @@ class Config:
     map_aprs_symbols: bool = True  # the map's station icons from the aprs.fi set; off: the old emoji
     map_tag_fields: str = "weather"  # under the callsign on the map: speed, altitude, weather, age (maptags)
     map_course_arrow: bool = False  # an arrow at a moving station's symbol, the way it goes
+    nav_target: str = ""  # navigation in the app: JSON {"kind": "place"|"station"|"route"|"trail", …} (nav_ui)
     trail_colors: str = ""  # a trail colour per station, "OK1ABC-9=#1E88E5,..." (its trail then always drawn)
     map_trails: bool = False  # the map draws where each moving station went in the last half hour
     map_files: str = ""  # imported offline maps (MBTiles, PMTiles, …), one path per line

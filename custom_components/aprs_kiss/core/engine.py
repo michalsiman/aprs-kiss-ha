@@ -40,6 +40,7 @@ from .ax25 import PF, U_DM, Address, Frame, frequency_command
 from .bbs import BbsConfigError, BbsServer
 from . import digipeater, tak, uvcore, yapp
 from .tracker import Tracker, course_speed, distance_m
+from . import routes
 from .station import _track as station_track
 from . import vara as vara_mod
 from .gps import GpsFix, GpsReader, PushedGps
@@ -169,6 +170,7 @@ class Engine:
         self._tracker_task: asyncio.Task | None = None
         self.tracker = Tracker()
         self.my_track: dict[str, Any] = {}  # where we went (GPS), the map's trail for our own station
+        self.way_recorder = routes.WayRecorder((data_folder or data_dir()) / "my_way.csv")  # for "save my way"
         self.bbs: BbsServer | None = None
         self.bbs_call: Address | None = None
         self.bbs_error = ""
@@ -328,6 +330,7 @@ class Engine:
         shown = (fix.usable(), round(fix.latitude or 0, 5), round(fix.longitude or 0, 5), fix.satellites)
         if fix.usable():
             station_track(self.my_track, time.time(), fix.latitude, fix.longitude)
+            self.way_recorder.add(time.time(), fix.latitude, fix.longitude)
         if shown != self._gps_shown:
             self._gps_shown = shown
             self._follow_is_area()

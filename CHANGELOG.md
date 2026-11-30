@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.8.2] - 2026-11-30
+
+- Core synced with the app's 1.15.3 beta: the engine records our own way (my_way.csv in the integration's folder,
+  the last week) and carries the navigation and routes code; the panel does not use them yet.
+
 ## [0.8.1] - 2026-11-30
 
 - **Station tags on the map, as chosen**: the map's layers menu › *Station tags* – under the callsign, speed and
