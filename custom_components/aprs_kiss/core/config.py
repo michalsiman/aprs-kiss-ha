@@ -20,10 +20,10 @@ from .ax25 import Address
 _LOGGER = logging.getLogger(__name__)
 
 APP_NAME = "aprs-kiss"
-VERSION = "1.15.1"
+VERSION = "1.15.2"
 # A beta (a pre-release on GitHub, tag vX.Y.Z-beta): betas take the next patch numbers (1.0.1, 1.0.2 …),
 # the next stable release a higher minor one (1.1.0), so updating always goes up.
-BETA = False
+BETA = True
 VERSION_LABEL = f"{VERSION} beta" if BETA else VERSION
 MIN_BEACON_MINUTES = 10
 
@@ -90,6 +90,8 @@ class Config:
     map_muted: bool = False  # map tiles faded, so the station labels stand out
     map_tag_colors: bool = True  # tags coloured by how a station was heard (ours red, tracked blue); off: all white
     map_aprs_symbols: bool = True  # the map's station icons from the aprs.fi set; off: the old emoji
+    map_tag_fields: str = "weather"  # under the callsign on the map: speed, altitude, weather, age (maptags)
+    map_course_arrow: bool = False  # an arrow at a moving station's symbol, the way it goes
     trail_colors: str = ""  # a trail colour per station, "OK1ABC-9=#1E88E5,..." (its trail then always drawn)
     map_trails: bool = False  # the map draws where each moving station went in the last half hour
     map_files: str = ""  # imported offline maps (MBTiles, PMTiles, …), one path per line

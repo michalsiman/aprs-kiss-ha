@@ -103,6 +103,34 @@ export function temperatureLabel(e, cs) {
   return `${cs ? text.replace('.', ',') : text} °C`;
 }
 
+// What a tag says under the callsign (the map's menu › Station tags, as in the app's maptags.py): only what the
+// station sent. The arrow at a moving station's symbol shows the way it goes; the symbol itself is not turned.
+export const TAG_FIELDS = ['speed', 'altitude', 'weather', 'age'];
+const ARROWS = '↑↗→↘↓↙←↖';
+
+/** Where a station heard moving lately goes (degrees), or null: standing, no course (APRS 0) or long ago. */
+export function courseOf(e, now) {
+  if (typeof e.speed !== 'number' || typeof e.course !== 'number') return null;
+  if (e.speed < 3 || !(e.course > 0 && e.course <= 360) || now - (e.last_heard || 0) > 1800) return null;
+  return e.course % 360;
+}
+
+export function ageText(seconds) {
+  const m = Math.max(0, Math.floor(seconds / 60));
+  return m < 60 ? `${m} min` : m < 2880 ? `${Math.floor(m / 60)} h` : `${Math.floor(m / 1440)} d`;
+}
+
+/** The tag's second line: "45 km/h ↗ · 350 m · 4.8 °C · 12 min" (the chosen fields the station sent), or null. */
+export function tagLine(e, fields, now, cs) {
+  const bits = [];
+  const course = courseOf(e, now);
+  if (fields.has('speed') && course != null) bits.push(`${Math.round(e.speed)} km/h ${ARROWS[Math.round(course / 45) % 8]}`);
+  if (fields.has('altitude') && typeof e.altitude === 'number') bits.push(`${Math.round(e.altitude)} m`);
+  if (fields.has('weather')) { const temp = temperatureLabel(e, cs); if (temp) bits.push(temp); }
+  if (fields.has('age') && e.last_heard) bits.push(ageText(now - e.last_heard));
+  return bits.join(' · ') || null;
+}
+
 export const FILTERS = ['weather', 'moving', 'repeater', 'road'];
 
 // how a station was heard in the last hour, for its tag's background (legend.py heard_via): radio only green,
@@ -363,6 +391,7 @@ export class StationMap {
     const now = Date.now() / 1000;
     const zoom = map.getZoom();
     const kinds = new Set(this.prefs.filters);
+    const fields = new Set(this.prefs.tagFields || ['weather']);
     const wanted = [];
     for (const h of this.data.heard) {
       if (h.latitude == null || h.longitude == null) continue;
@@ -370,7 +399,8 @@ export class StationMap {
       if (this.prefs.maxAge && now - (h.last_heard || 0) > this.prefs.maxAge * 60) continue;
       if (!shown(h, kinds, now, this.prefs.objects !== false)) continue;
       const color = this.data.tracked.has((h.call || '').toUpperCase()) ? COLORS.tracked : h.last_rf ? COLORS.rf : COLORS.is;
-      wanted.push({ h, lat: h.latitude, lon: h.longitude, color, via: this.prefs.tagColors === false ? 'none' : color === COLORS.tracked ? 'tr' : heardVia(h, now), label: h.call, freq: repeaterLabel(h) || temperatureLabel(h, this.opts.cs), symbol: [h.symbol_table, h.symbol] });
+      wanted.push({ h, lat: h.latitude, lon: h.longitude, color, via: this.prefs.tagColors === false ? 'none' : color === COLORS.tracked ? 'tr' : heardVia(h, now), label: h.call, rep: !!repeaterLabel(h), freq: repeaterLabel(h) || tagLine(h, fields, now, this.opts.cs), symbol: [h.symbol_table, h.symbol],
+        course: this.prefs.courseArrow ? courseOf(h, now) : null });
     }
     const me = this.data.me;
     if (me && me.lat != null) wanted.push({ me: true, lat: me.lat, lon: me.lon, color: COLORS.me, via: this.prefs.tagColors === false ? 'none' : 'me', label: me.call, symbol: [me.symbol?.[0], me.symbol?.[1]] });
@@ -385,8 +415,9 @@ export class StationMap {
       const moved = at[i][0] !== px[i][0] || at[i][1] !== px[i][1];
       const pos = moved ? map.unproject(L.point(at[i][0], at[i][1]), zoom) : L.latLng(w.lat, w.lon);
       const [pic] = symbolInfo(w.symbol[0], w.symbol[1], this.opts.cs);
-      const bandClass = w.freq && w.freq.endsWith('°C') ? 'wx' : w.freq && w.freq.includes('70 cm') ? 'b70' : w.freq && w.freq.includes('2 m') ? 'b2' : 'bx';
-      const html = `<div class="st"><div class="disc">${pic}</div><div class="tag ${w.color} v-${w.via}">${esc(w.label)}${w.freq ? `<div class="fq ${bandClass}">${esc(w.freq)}</div>` : ''}</div></div>`;
+      const bandClass = !w.rep ? (w.freq && w.freq.endsWith('°C') ? 'wx' : 'bx') : w.freq.includes('70 cm') ? 'b70' : w.freq.includes('2 m') ? 'b2' : 'bx';  // "12 min" is no band
+      const arrow = w.course != null ? `<div class="crs" style="transform:rotate(${Math.round(w.course)}deg)">▲</div>` : '';
+      const html = `<div class="st"><div class="disc">${pic}${arrow}</div><div class="tag ${w.color} v-${w.via}">${esc(w.label)}${w.freq ? `<div class="fq ${bandClass}">${esc(w.freq)}</div>` : ''}</div></div>`;
       const marker = L.marker(pos, { icon: L.divIcon({ className: 'stm', html, iconSize: [130, 64], iconAnchor: [65, 15] }),
         zIndexOffset: w.me ? 1000 : 0, keyboard: false });
       if (w.h) marker.bindPopup(() => this.opts.popup(w.h), { className: 'aprs-pop', maxWidth: 230, maxHeight: 150, autoPanPaddingTopLeft: [52, 10] });
@@ -448,9 +479,18 @@ export class StationMap {
       const item = (k, label, disabled = false) => `<button data-k="${k}" ${disabled ? 'disabled' : ''} class="${this.prefs.source === k ? 'on' : ''}">${label}</button>`;
       const coloured = this.prefs.tagColors !== false;
       const tags = `<button data-k="!tags" class="${coloured ? 'on' : ''}">${coloured ? '☑' : '☐'} ${esc(t.tagColors)}</button>`;
-      open(`<div class="mhead">${esc(t.mapSource)}</div>` + item('auto', short(t.mapAuto)) + item('online', short(t.mapOnline)) + item('imported', short(imported.length ? t.mapImported : t.mapNoImported), !imported.length) + item('basic', short(t.mapBasic)) + tags,
+      const fields = new Set(this.prefs.tagFields || ['weather']);
+      const check = (k, on, label) => `<button data-k="${k}" class="${on ? 'on' : ''}">${on ? '☑' : '☐'} ${esc(short(label))}</button>`;
+      const tagItems = `<div class="mhead">${esc(t.tagsHead)}</div>` + TAG_FIELDS.map((f) => check('#' + f, fields.has(f), t['tag_' + f])).join('')
+        + check('!arrow', !!this.prefs.courseArrow, t.tagArrow);
+      open(`<div class="mhead">${esc(t.mapSource)}</div>` + item('auto', short(t.mapAuto)) + item('online', short(t.mapOnline)) + item('imported', short(imported.length ? t.mapImported : t.mapNoImported), !imported.length) + item('basic', short(t.mapBasic)) + tags + tagItems,
         async (k) => {
           if (k === '!tags') { this.prefs.tagColors = !coloured; this.savePrefs(); menu.hidden = true; this.draw(); return; }
+          if (k === '!arrow' || k.startsWith('#')) {  // the tags: changed at once, the menu stays open
+            if (k === '!arrow') this.prefs.courseArrow = !this.prefs.courseArrow;
+            else { const f = k.slice(1); if (fields.has(f)) fields.delete(f); else fields.add(f); this.prefs.tagFields = TAG_FIELDS.filter((x) => fields.has(x)); }
+            this.savePrefs(); this.draw(); menu.hidden = true; bar.querySelector('.b-src').click(); return;
+          }
           this.prefs.source = k; this.savePrefs(); menu.hidden = true; await this.setBase();
         });
     });
@@ -491,7 +531,7 @@ export const MAP_CSS = `
   .map.basic, .map.basic .leaflet-container { background: #eef2f5; }
   .leaflet-marker-icon.stm { background: none; border: none; pointer-events: none !important; }
   .stm .st { display: flex; flex-direction: column; align-items: center; width: 130px; pointer-events: none; }
-  .stm .disc { width: 30px; height: 30px; border-radius: 50%; background: rgba(255,255,255,.9); border: .8px solid rgba(0,0,0,.18);
+  .stm .disc { position: relative; width: 30px; height: 30px; border-radius: 50%; background: rgba(255,255,255,.9); border: .8px solid rgba(0,0,0,.18);
                box-shadow: 0 1px 3px rgba(0,0,0,.25); display: flex; align-items: center; justify-content: center; font-size: 18px; line-height: 1; pointer-events: auto; cursor: pointer; }
   .stm .tag { margin-top: 1px; padding: 1px 5px; border-radius: 6px; background: rgba(255,255,255,.92); border: .8px solid rgba(0,0,0,.18);
               box-shadow: 0 1px 3px rgba(0,0,0,.25); font: 600 11px/1.3 Roboto, sans-serif; white-space: nowrap; text-align: center; pointer-events: auto; cursor: pointer; }
@@ -499,6 +539,8 @@ export const MAP_CSS = `
   .stm .tag.v-me { background: #D32F2F; color: #fff !important; }
   .stm .tag.v-tr { background: #1565C0; color: #fff !important; }
   .stm .tag.c-rf { color: #1565C0; } .stm .tag.c-is { color: #546E7A; } .stm .tag.c-tr { color: #E65100; } .stm .tag.c-me { color: #C62828; font-weight: 700; }
+  .stm .crs { position: absolute; left: -7px; top: -7px; width: 44px; height: 44px; text-align: center; font-size: 9px; line-height: 1; color: #C62828; pointer-events: none; }
+  .stm .tag.v-me .fq, .stm .tag.v-tr .fq { color: #fff; }
   .stm .fq { font-size: 10px; font-weight: 700; } .stm .fq.b2 { color: #2E7D32; } .stm .fq.b70 { color: #C2185B; } .stm .fq.bx { color: #5D4037; } .stm .fq.wx { color: #0277BD; }
   .place { background: none; border: none; text-align: center; color: #455A64; font: 10px/1.1 Roboto, sans-serif; white-space: nowrap; pointer-events: none; }
   .place .city { font-size: 11px; color: #37474F; } .place .city.cap { font-weight: 700; } .place .peak { color: #8D6E63; font-weight: 700; font-size: 9px; }

@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.8.1] - 2026-11-30
+
+- **Station tags on the map, as chosen**: the map's layers menu › *Station tags* – under the callsign, speed and
+  direction, altitude, weather (the temperature, as before) and how long ago the station was heard; only what the
+  station sends. Kept in the browser, like the map's other choices.
+- **Arrow the way a moving station goes**: a small red arrowhead at the symbol of a station heard moving in the
+  last half hour (the symbol is not turned).
+- The second line of a red or blue tag is white; "12 min" is no longer taken for the 2 m band's colour.
+- Core synced with the app's 1.15.2 beta.
+
 ## [0.8.0] - 2026-11-30
 
 - **APRS OTA in the panel**: its own tab, as in the app. Host an op (by radio), +30 min, who waits for your QSL and
