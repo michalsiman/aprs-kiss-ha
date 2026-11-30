@@ -4,6 +4,7 @@ A Home Assistant integration that turns a radio with a **KISS TNC** into an **AP
 
 - **APRS**: receive positions, weather, status and messages; send messages (repeated until acknowledged), your position and status; a map of the stations you hear; incoming messages addressed to you are acknowledged automatically.
 - **Packet radio terminal**: connect to a BBS, node or another station (AX.25 connected mode), type commands and read the answers; send unproto text; accept incoming connections if you want.
+- **APRS On The Air** ([aprsota.org](https://aprsota.org)): host an op from a hill or a park, or chase the ops on the air through the OTA bot – who is on the air, QSL to those waiting, the log of every QSO with the awards. The tab shows how many of the bot's answers came while you were away.
 - **Chat**: a plain chat window. Type and press Enter: the text goes out to everyone on the frequency as it is, and everything typed by others appears below. It is plain packet chat, nothing of APRS.
 - **Monitor**: every frame heard and sent, in the classic TNC monitor format; with APRS-IS on, its packets too, marked `[IS]`.
 - **APRS-IS and iGate**: connect to the APRS internet network; gate what the radio hears to the internet, and internet messages for local stations to the radio; messages to you from the internet arrive in Home Assistant too.

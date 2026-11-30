@@ -16,12 +16,14 @@ import voluptuous as vol
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant
 
+from .core import ota
 from .core.bbs import BbsConfigError
 from .core.bbs.storage import load_settings, prepare_folder, read_text, update_settings, write_text
 from .core.services import SERVICES
 from .core.spotting import (CAMILLA, GATEWAY_NAMES, MODES, PROGRAM_GATEWAYS, PROGRAMS, REFERENCE, Spot, SpotError,
                             build as build_spot)
 from .core.station import TransmitRefused
+from .core.tracker import distance_m
 
 # The safety sentences, as the panel shows them (case, accents and spaces do not matter).
 SENTENCES = {
@@ -55,6 +57,32 @@ def bulletins_of(hub) -> dict[str, Any]:
     return {"heard": heard, "mine": list(hub.board.mine)}
 
 
+def ota_of(hub, now: float) -> dict[str, Any]:
+    """APRS On The Air for the panel: the talk with the bot (with our messages' state), our op or the host we
+    chase, the ops on the air (those still to call first), the log with what it adds up to, and what is unread."""
+    st = hub.ota_state
+    here = hub.my_position()
+    ops = []
+    for op in sorted(hub.ota_ops.values(), key=lambda o: (st.has_worked(o.station, now), o.minutes_left(now) is None,
+                                                         o.minutes_left(now) or 0)):
+        left = op.minutes_left(now)
+        if left == 0:
+            continue
+        where = (op.lat, op.lon) if op.lat is not None and op.lon is not None else ota.grid_to_latlon(op.grid)
+        ops.append({"station": op.station, "grid": op.grid, "left": left, "description": op.description,
+                    "km": round(distance_m(*here, *where) / 1000, 1) if here and where else None,
+                    "worked": st.has_worked(op.station, now)})
+    day = time.localtime(now)
+    feed = [{**e, "state": hub.message_state(e.get("msg_no"))} if e.get("msg_no") else e for e in hub.ota]
+    return {
+        "feed": feed, "hosting": hub.ota_hosting(now), "host_left": max(0, st.host_until - now) if st.hosting else 0,
+        "chasing": st.chasing, "chasers": list(st.chasers), "awaiting_beacon": st.awaiting_beacon,
+        "ops": ops, "ops_heard": hub.ota_ops_heard, "cq_wait": hub.ota_wait("CQ!", now),
+        "log": hub.ota_log, "awards": hub.ota_awards, "unread": hub.ota_unread(),
+        "stats": ota.stats(hub.ota_log, now, time.mktime((day.tm_year, day.tm_mon, day.tm_mday, 0, 0, 0, 0, 0, -1))),
+    }
+
+
 def register(hass: HomeAssistant, hub_of) -> None:
     """hub_of(hass, entry_id) -> the Hub (raises when there is none)."""
 
@@ -86,6 +114,7 @@ def register(hass: HomeAssistant, hub_of) -> None:
             "tak": {"callsign": hub.tak_callsign, "uid": hub.tak_uid, "stations": list(hub.tak_stations.values()),
                     "chat": list(hub.tak_chat)} if hub.tak_mode else None,
             "bulletins": bulletins_of(hub),
+            "ota": ota_of(hub, now),
         })
 
     # ─── BBS SERVER or TAK instead of APRS ────────────────────────────────
@@ -251,6 +280,26 @@ def register(hass: HomeAssistant, hub_of) -> None:
         hub_of(hass, msg.get("entry_id")).bulletins_read()
         connection.send_result(msg["id"], {})
 
+    # ─── APRS On The Air: commands to the OTA bot ────────────────────────
+
+    @websocket_api.websocket_command({vol.Required("type"): "aprs_kiss/ota_send", vol.Required("text"): str,
+                                      vol.Optional("via", default="both"): vol.In(["radio", "internet", "both"]),
+                                      vol.Optional("entry_id"): str})
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_ota_send(hass, connection, msg):
+        try:
+            connection.send_result(msg["id"], await hub_of(hass, msg.get("entry_id")).send_ota(msg["text"], msg["via"]))
+        except (TransmitRefused, ConnectionError, ValueError) as err:
+            error(connection, msg["id"], err)
+
+    @websocket_api.websocket_command({vol.Required("type"): "aprs_kiss/ota_read", vol.Optional("entry_id"): str})
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_ota_read(hass, connection, msg):
+        hub_of(hass, msg.get("entry_id")).ota_read()
+        connection.send_result(msg["id"], {})
+
     # ─── #APRSThursday ────────────────────────────────────────────────────
 
     @websocket_api.websocket_command({vol.Required("type"): "aprs_kiss/thursday_send", vol.Required("text"): str,
@@ -315,5 +364,6 @@ def register(hass: HomeAssistant, hub_of) -> None:
 
     for handler in (ws_extra, ws_set_mode, ws_bbs, ws_bbs_delete, ws_bbs_settings, ws_bbs_reload,
                     ws_tak_position, ws_tak_chat, ws_thursday_send, ws_thursday_leave, ws_spot_options,
-                    ws_spot_build):
+                    ws_spot_build, ws_bulletin_send, ws_bulletin_stop, ws_bulletin_delete, ws_bulletin_read,
+                    ws_ota_send, ws_ota_read):
         websocket_api.async_register_command(hass, handler)

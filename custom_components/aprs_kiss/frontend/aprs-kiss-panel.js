@@ -172,6 +172,46 @@ Object.assign(TEXTS.cs, {
   exclusive: 'je zapnutý: APRS, zprávy, terminál a chat jsou vypnuté.', switchOff: 'Vypnout', digipeated: 'digipeatováno',
 });
 
+// APRS On The Air (aprsota.org): the same texts as in the app.
+Object.assign(TEXTS.en, {
+  ota: 'APRS OTA', otaIdle: 'Not on an op', otaHosting: 'On the air · {t} left', otaChasing: 'Chasing {call} · waiting for the QSL',
+  otaBeacon: 'The bot waits for your position report – it goes out by itself', otaHost: 'Host an op', otaHostGo: 'Go on the air',
+  otaHostHint: 'What the op is (optional): hill, rig, antenna…',
+  otaHostNote: 'Hosting works by radio only: the command and your position go over RF (rule 3). Transmit must be on and your position known (GPS or typed in). The op runs 60 minutes, each QSO adds time, at most 2 hours.',
+  otaStay: '+30 min', otaStayTip: 'Stay on the air 30 minutes longer (2 hours at most)', otaChasers: 'Waiting', otaChasersTip: 'Ask who waits for your QSL',
+  otaDone: 'End', otaDoneTitle: 'End the op', otaDoneHint: 'Sign-off for the log (optional)', otaRefresh: 'Who is on the air', otaOnAir: 'On the air: {n}',
+  otaLeft: '{m} min left', otaInfoTip: 'Ask the bot about this op', otaChase: 'Chase', otaWorked: 'Worked', otaLogTitle: 'OTA log',
+  otaLogEmpty: 'No QSO yet. Each QSL is written here by itself.', otaStatTotal: 'QSOs', otaStatChased: 'Chased', otaStatHosted: 'On my ops',
+  otaStatStations: 'Stations', otaStatToday: 'Today', otaStatFar: 'Furthest: {km} km ({call})', otaAwards: 'Awards', otaRoleChase: 'I chased this op',
+  otaRoleHost: 'On my op', otaChaseTitle: 'Chase {call}', otaChaseHint: 'A short greeting (optional), e.g. where you are',
+  otaChaseNote: "Your position report goes out by itself when the bot asks for it; then wait for the host's QSL.",
+  otaQsl: 'QSL', otaQslTitle: 'QSL for {call}', otaQslHint: 'Message with the QSL', otaNone: 'No ops known – ask Who is on the air.',
+  otaEmpty: 'No messages with the OTA bot yet.', otaCommand: 'A command for the OTA bot (PING, HELP, INFO…)', otaAsk: 'Ask again (CQ!)',
+  otaAbout: 'APRS On The Air (aprsota.org): a host goes on the air from a hill, a park or anywhere, and others chase them with APRS messages through the OTA bot, which logs every contact on a map. No account, nothing to install.',
+  otaRules: 'Rules: be nice, have fun, and a host sends and receives by radio. A chaser may use the internet. The bot answers each callsign only so often; nothing is sent that it would not answer.',
+  otaSite: 'Ops on the air', otaHandbook: 'Handbook', close: 'Close',
+  otaNote: { ota_beacon_sent: 'Position report sent', ota_beacon_failed: 'Position report not sent (transmit off or no connection)', ota_no_position: 'No position known: set it in Settings or wait for the GPS' },
+});
+Object.assign(TEXTS.cs, {
+  ota: 'APRS OTA', otaIdle: 'Nejsi v žádné operaci', otaHosting: 'Vysíláš · zbývá {t}', otaChasing: 'Voláš {call} · čekáš na QSL',
+  otaBeacon: 'Bot čeká na tvou polohu – pošle se sama', otaHost: 'Vysílat operaci', otaHostGo: 'Jít na vzduch',
+  otaHostHint: 'Popis operace (nepovinné): kopec, rádio, anténa…',
+  otaHostNote: 'Operace jde vést jen přes rádio: příkaz i poloha jdou rádiem (pravidlo č. 3). Musí být zapnuté vysílání a známá poloha (GPS nebo zadaná). Operace trvá 60 minut, každé spojení přidá čas, nejvýš 2 hodiny.',
+  otaStay: '+30 min', otaStayTip: 'Zůstat na vzduchu o 30 minut déle (nejvýš 2 hodiny)', otaChasers: 'Čekající', otaChasersTip: 'Zjistit, kdo čeká na tvoje QSL',
+  otaDone: 'Ukončit', otaDoneTitle: 'Ukončit operaci', otaDoneHint: 'Rozloučení do logu (nepovinné)', otaRefresh: 'Kdo vysílá', otaOnAir: 'Na vzduchu: {n}',
+  otaLeft: 'zbývá {m} min', otaInfoTip: 'Zeptat se bota na tuto operaci', otaChase: 'Volat', otaWorked: 'Spojeno', otaLogTitle: 'Deník spojení OTA',
+  otaLogEmpty: 'Zatím žádné spojení. Každé QSL se sem zapíše samo.', otaStatTotal: 'Spojení', otaStatChased: 'Volal jsem', otaStatHosted: 'Moje operace',
+  otaStatStations: 'Stanic', otaStatToday: 'Dnes', otaStatFar: 'Nejdál: {km} km ({call})', otaAwards: 'Ocenění', otaRoleChase: 'Volal jsem tuto operaci',
+  otaRoleHost: 'Na mé operaci', otaChaseTitle: 'Volat {call}', otaChaseHint: 'Krátký pozdrav (nepovinné), např. odkud voláš',
+  otaChaseNote: 'Tvoje poloha se pošle sama, až o ni bot požádá; pak počkej na QSL od vysílající stanice.',
+  otaQsl: 'QSL', otaQslTitle: 'QSL pro {call}', otaQslHint: 'Zpráva k QSL', otaNone: 'Zatím nevíme o žádné operaci – zeptej se Kdo vysílá.',
+  otaEmpty: 'Zatím žádné zprávy s botem OTA.', otaCommand: 'Příkaz pro bota OTA (PING, HELP, INFO…)', otaAsk: 'Zeptat se znovu (CQ!)',
+  otaAbout: 'APRS On The Air (aprsota.org): jedna stanice vysílá z kopce, parku nebo odkudkoli a ostatní ji volají APRS zprávami přes bota OTA, který každé spojení zapíše a ukáže na mapě. Bez účtu, nic se neinstaluje.',
+  otaRules: 'Pravidla: buď milý, bav se a kdo operaci vede, vysílá i přijímá rádiem. Volat se dá i přes internet. Bot odpovídá jedné značce jen tak často; nepošle se nic, na co by neodpověděl.',
+  otaSite: 'Operace na vzduchu', otaHandbook: 'Příručka', close: 'Zavřít',
+  otaNote: { ota_beacon_sent: 'Poloha odeslána', ota_beacon_failed: 'Poloha neodeslána (vysílání vypnuté nebo bez spojení)', ota_no_position: 'Poloha není známá: nastav ji v Nastavení nebo počkej na GPS' },
+});
+
 /** APRS weather (aprslib units: °C, m/s, mm, hPa, %) as a short line. */
 // Spot and Services in the APRS tab: the same texts as the app (aprs-kiss-app i18n)
 TEXTS.en.app = {"spot_button": "Spot", "spot_title": "Self-spot an activation (SOTA, POTA, WWFF, GMA…)", "spot_program": "Program", "spot_gateway": "Gateway", "spot_ref": "Reference", "spot_freq": "Frequency (MHz)", "spot_mode": "Mode", "spot_comment": "Comment (optional)", "spot_test": "Test only", "spot_hint_aprs2sota": "APRS2SOTA posts the spot on SOTAwatch. Register your callsign with its operator first (sotaspots.co.uk). The answer (Spotted / Error) comes as a message in its conversation. A test spot is posted marked as TEST.", "spot_hint_apspot": "APSPOT posts the spot on pota.app, SOTAwatch or ParksnPeaks; you need an account there. The answer comes as a message in its conversation. A test spot is only answered, not posted.", "spot_hint_camilla": "Camilla (DL0QW-12, gma.rocks) posts the spot on GMA, and a SOTA summit on SOTAwatch too: summits, castles (WCA), WWFF, islands (IOTA), lighthouses. For registered GMA users only (free at gma.rocks). It answers with a message in its conversation. A test spot is posted marked as TEST.", "spot_send": "Send spot", "spot_bad_ref": "The reference does not look right, e.g. {example}", "spot_bad_freq": "Frequency in MHz, e.g. 7.032 or 145.500", "spot_bad_program": "Pick a program", "spot_lighthouse": "Lighthouse", "services_button": "Services", "services_title": "Services on APRS", "services_hint": "Each one answers a message: pick a command, it goes to the message field, send it. The answer comes back in that conversation.", "svc_type": "Type…", "svc_find": "Where a station was last heard: send its callsign. Answers the time, the iGate, the distance and the locator.", "svc_repeat": "Repeaters nearest to your last position beacon.", "svc_wxnow": "Weather from the weather station nearest to you.", "svc_utc": "The exact time (UTC).", "svc_sat": "Satellite passes over you (satpass iss, satpass so-50), sunrise and sunset, where you are.", "svc_mail": "E-mail from the radio: EMAIL address text, as many messages as needed, then SEND. 5 an hour."};
@@ -372,7 +412,8 @@ class AprsKissPanel extends HTMLElement {
       await this._loadExtra();
       this._renderHeader();
       if (this._tab === 'aprs') this._updateAprs();
-      else if (['bbs', 'tak', 'thursday', 'bulletins'].includes(this._tab)) this._refreshTab?.();
+      else if (['bbs', 'tak', 'thursday', 'bulletins', 'ota'].includes(this._tab)) this._refreshTab?.();
+      this._renderNav();
     } catch { /* keep the last state */ }
   }
 
@@ -401,11 +442,23 @@ class AprsKissPanel extends HTMLElement {
     } else if (d.kind === 'aprs_message') {
       this._state.messages.push(d.message);
       if (this._tab === 'aprs') this._render();
-    } else if (['thursday', 'tak', 'bbs', 'gps', 'bulletin'].includes(d.kind)) {
+    } else if (['thursday', 'tak', 'bbs', 'gps', 'bulletin', 'ota'].includes(d.kind)) {
       this._extraSoon(() => {
+        this._renderNav();
         if (this._tab === d.kind || (d.kind === 'gps' && this._tab === 'aprs') || (d.kind === 'bulletin' && this._tab === 'bulletins')) this._refreshTab?.();
       });
     }
+  }
+
+  // a tab's name, with what is unread there (the bot's answers that came while away)
+  _navLabel(k) {
+    const n = k === 'ota' && this._tab !== 'ota' ? this._extra?.ota?.unread : 0;
+    return n ? `${this._t[k]} <b class="badge">${n}</b>` : this._t[k];
+  }
+
+  _renderNav() {
+    const b = this.shadowRoot.querySelector('nav button[data-tab="ota"]');
+    if (b) b.innerHTML = this._navLabel('ota');
   }
 
   _remoteKey() {
@@ -486,6 +539,7 @@ class AprsKissPanel extends HTMLElement {
         nav { overflow-x: auto; scrollbar-width: none; flex-shrink: 0; }
         nav::-webkit-scrollbar { display: none; }
         nav button { flex-shrink: 0; white-space: nowrap; }
+        nav .badge { display: inline-block; min-width: 18px; padding: 0 5px; margin-left: 4px; border-radius: 9px; background: var(--error-color, #db4437); color: #fff; font-size: 11px; line-height: 18px; text-align: center; box-sizing: border-box; }
         .seg { display: inline-flex; border: 1px solid var(--divider-color); border-radius: 8px; overflow: hidden; flex: none; }
         .seg button { font: inherit; font-size: 14px; padding: 7px 10px; border: none; background: var(--card-background-color); color: var(--secondary-text-color); cursor: pointer; white-space: nowrap; }
         .seg button + button { border-left: 1px solid var(--divider-color); }
@@ -554,11 +608,11 @@ class AprsKissPanel extends HTMLElement {
     const nav = this.shadowRoot.querySelector('nav');
     const mode = this._extra?.mode || '';
     // BBS SERVER or TAK on: only that, the monitor and the settings
-    const tabs = mode ? [mode, 'monitor', 'settings'] : ['chat', 'terminal', 'monitor', 'aprs', 'bulletins', 'thursday', 'settings'];
+    const tabs = mode ? [mode, 'monitor', 'settings'] : ['chat', 'terminal', 'monitor', 'aprs', 'bulletins', 'ota', 'thursday', 'settings'];
     if (!tabs.includes(this._tab)) this._tab = tabs[0];
     nav.innerHTML = tabs.map((k) => k === 'settings'
       ? `<button data-tab="${k}" class="gear ${this._tab === k ? 'active' : ''}" title="${t[k]}" aria-label="${t[k]}"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="${COG}"/></svg></button>`
-      : `<button data-tab="${k}" class="${this._tab === k ? 'active' : ''}">${t[k]}</button>`).join('');
+      : `<button data-tab="${k}" class="${this._tab === k ? 'active' : ''}">${this._navLabel(k)}</button>`).join('');
     nav.querySelectorAll('button').forEach((b) => b.addEventListener('click', () => {
       this._tab = b.dataset.tab;
       localStorage.setItem('aprs-kiss-tab', this._tab);
@@ -573,6 +627,7 @@ class AprsKissPanel extends HTMLElement {
     this._refreshTab = null;
     if (this._tab === 'settings') this._renderSettings(main);
     else if (this._tab === 'thursday') this._renderThursday(main);
+    else if (this._tab === 'ota') this._renderOta(main);
     else if (this._tab === 'bulletins') this._renderBulletins(main);
     else if (this._tab === 'bbs') this._renderBbs(main);
     else if (this._tab === 'tak') this._renderTak(main);
@@ -1635,6 +1690,141 @@ AprsKissPanel.prototype._renderTak = function renderTak(main) {
     const log = main.querySelector('.tak-log');
     log.innerHTML = tak.chat.length ? tak.chat.map((c) => `<div class="chatline ${c.out ? 'out' : ''}"><span class="t">${time(c.time)}</span><span class="c">${esc(c.from)}:</span>${c.to && c.to !== 'All' && c.to !== 'All Chat Rooms' ? `<span class="to">→ ${esc(c.to_callsign || c.to)}</span>` : ''}${esc(c.text)}</div>`).join('') : `<div class="hint">${t.takNoChat}</div>`;
     log.scrollTop = log.scrollHeight;
+  };
+  this._refreshTab();
+};
+
+// ─── APRS On The Air ──────────────────────────────────────────────────────
+
+const fillIn = (s, v) => s.replace(/\{(\w+)\}/g, (_m, k) => v[k] ?? '');
+const hm = (s) => `${Math.floor(s / 3600)}:${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}`;
+const STATE_MARK = { pending: '⏳', acked: '✓', rejected: '✗', failed: '✗', sent: '' };
+
+AprsKissPanel.prototype._renderOta = function renderOta(main) {
+  const t = this._t;
+  main.classList.add('scroll');
+  const viaSeg = `<div class="seg" role="group" title="${t.viaTitle}">
+        <button type="button" data-via="radio" class="${this._via() === 'radio' ? 'on' : ''}">📻</button><button type="button" data-via="both" class="${this._via() === 'both' ? 'on' : ''}">📻+🌐</button><button type="button" data-via="internet" class="${this._via() === 'internet' ? 'on' : ''}">🌐</button></div>`;
+  main.innerHTML = `
+    <div class="card"><div class="row" style="justify-content:space-between;align-items:center;gap:8px">
+        <b class="o-state" style="font-size:15px"></b>
+        <span><button class="btn secondary o-log">📖 ${t.otaLogTitle}</button> <button class="btn secondary o-info" title="APRS On The Air">ⓘ</button></span></div>
+      <div class="row" style="flex-wrap:wrap;gap:8px;margin-top:8px">
+        <button class="btn o-host">📡 ${t.otaHost}</button><button class="btn secondary o-ops">${t.otaRefresh}</button>
+        <button class="btn secondary o-stay" title="${t.otaStayTip}">${t.otaStay}</button>
+        <button class="btn secondary o-chasers" title="${t.otaChasersTip}">${t.otaChasers}</button>
+        <button class="btn secondary o-done">${t.otaDone}</button></div>
+      <div class="o-waiting"></div></div>
+    <div class="error">${esc(this._error)}</div>
+    <div class="chatlog o-feed"></div>
+    <div class="row msgrow"><input class="text o-text" maxlength="67" placeholder="${t.otaCommand}">${viaSeg}
+      <button class="btn o-send">${t.send}</button></div>`;
+  const q = (c) => main.querySelector(c);
+  const ota = () => (this._extra || {}).ota || { feed: [], ops: [], log: [], awards: [], chasers: [], stats: {} };
+  main.querySelectorAll('.seg button').forEach((b) => b.addEventListener('click', () => {
+    this._viaChoice = b.dataset.via;
+    main.querySelectorAll('.seg button').forEach((x) => x.classList.toggle('on', x === b));
+  }));
+  const go = async (text) => {
+    const ok = await this._ws({ type: 'aprs_kiss/ota_send', text, via: this._via() });
+    if (ok) { await this._loadExtra(); this._refreshTab?.(); }
+    return ok;
+  };
+  // a command with a few words of our own: a dialog like in the app
+  const ask = (title, hint, command, { note = '', value = '', action = t.send } = {}) => {
+    this._dialog(`<h3>${esc(title)}</h3>${note ? `<div class="hint">${esc(note)}</div>` : ''}
+      <input class="text d-text" maxlength="50" placeholder="${esc(hint)}" value="${esc(value)}" style="width:100%;box-sizing:border-box">
+      <div class="error d-err"></div>
+      <div class="row" style="justify-content:flex-end;gap:8px"><button class="btn secondary d-no">${t.cancel}</button><button class="btn d-go">${esc(action)}</button></div>`,
+    (d, close) => {
+      const input = d.querySelector('.d-text');
+      const send = async () => {
+        if (await go(command(input.value.trim()))) close();
+        else d.querySelector('.d-err').textContent = this._error;
+      };
+      d.querySelector('.d-no').addEventListener('click', close);
+      d.querySelector('.d-go').addEventListener('click', send);
+      input.addEventListener('keydown', (e) => { if (e.key === 'Enter') send(); });
+      input.focus();
+    });
+  };
+  const chase = (call) => ask(fillIn(t.otaChaseTitle, { call }), t.otaChaseHint, (x) => `CHASE ${call} ${x}`.trim(), { note: t.otaChaseNote, action: t.otaChase });
+  const qsl = (call) => ask(fillIn(t.otaQslTitle, { call }), t.otaQslHint, (x) => `QSL ${call} ${x}`.trim(), { value: '73', action: t.otaQsl });
+  q('.o-host').addEventListener('click', () => ask(t.otaHost, t.otaHostHint, (x) => `HOST ${x}`.trim(), { note: t.otaHostNote, action: t.otaHostGo }));
+  q('.o-stay').addEventListener('click', () => go('STAY'));
+  q('.o-chasers').addEventListener('click', () => go('CHASERS!'));
+  q('.o-done').addEventListener('click', () => ask(t.otaDoneTitle, t.otaDoneHint, (x) => `DONE ${x}`.trim(), { action: t.otaDone }));
+  q('.o-info').addEventListener('click', () => this._dialog(`<h3>APRS On The Air</h3><div>${t.otaAbout}</div><div class="hint">${t.otaRules}</div>
+      <div class="row" style="justify-content:space-between"><span><a href="https://aprsota.org/now" target="_blank" rel="noreferrer">${t.otaSite}</a> ·
+      <a href="https://aprsota.org/handbook" target="_blank" rel="noreferrer">${t.otaHandbook}</a></span><button class="btn secondary close">${t.close}</button></div>`,
+  (d, close) => d.querySelector('.close').addEventListener('click', close)));
+  // who is on the air: asked anew (CQ!) when nobody was asked lately and the bot would answer now
+  q('.o-ops').addEventListener('click', () => {
+    const o = ota();
+    if (Date.now() / 1000 - o.ops_heard > 300 && !o.cq_wait) this._hass.callWS({ type: 'aprs_kiss/ota_send', text: 'CQ!', via: this._via(), entry_id: this._state.entry_id }).catch(() => {});
+    this._dialog('<div class="d-ops"></div>', (d, close) => {
+      const fill = () => {
+        const x = ota();
+        const now = Date.now() / 1000;
+        d.querySelector('.d-ops').innerHTML = `<h3>${fillIn(t.otaOnAir, { n: x.ops.length })}${x.ops_heard ? ' · ' + time(x.ops_heard) : ''}</h3>
+          <div style="max-height:60vh;overflow:auto">${x.ops.length ? x.ops.map((op) => `<div class="list-row"><div class="grow">
+            <b style="${x.chasing && op.station.split('-')[0] === x.chasing.split('-')[0] ? 'color:var(--primary-color)' : ''}">${esc(op.station)}</b>${op.worked ? ` <span class="ok">✓ ${t.otaWorked}</span>` : ''}
+            <small>${[op.grid, op.km != null ? `${op.km} km` : '', op.left != null ? fillIn(t.otaLeft, { m: op.left }) : '', op.description].filter(Boolean).map(esc).join(' · ')}</small></div>
+            <button class="btn secondary d-info" data-s="${esc(op.station)}" title="${t.otaInfoTip}">ⓘ</button>
+            <button class="btn ${op.worked ? 'secondary' : ''} d-chase" data-s="${esc(op.station)}">${t.otaChase}</button></div>`).join('') : `<div class="hint">${t.otaNone}</div>`}</div>
+          <div class="row" style="justify-content:space-between"><button class="btn secondary d-cq">${t.otaAsk}</button><button class="btn secondary d-close">${t.close}</button></div>`;
+        d.querySelector('.d-close').addEventListener('click', () => { this._otaOps = null; close(); });
+        d.querySelector('.d-cq').addEventListener('click', () => go('CQ!'));
+        d.querySelectorAll('.d-info').forEach((b) => b.addEventListener('click', () => go(`INFO! ${b.dataset.s}`)));
+        d.querySelectorAll('.d-chase').forEach((b) => b.addEventListener('click', () => { this._otaOps = null; close(); chase(b.dataset.s); }));
+      };
+      this._otaOps = fill;  // the list fills in as the bot's answer comes
+      fill();
+    });
+  });
+  q('.o-log').addEventListener('click', () => {
+    const x = ota();
+    const s = x.stats || {};
+    const tile = (v, label) => `<div style="padding:6px 12px;border-radius:10px;background:var(--secondary-background-color);text-align:center"><b style="font-size:18px">${v}</b><br><small>${label}</small></div>`;
+    this._dialog(`<h3>📖 ${t.otaLogTitle}</h3><div style="max-height:65vh;overflow:auto">${x.log.length ? `
+      <div class="row" style="flex-wrap:wrap;gap:6px">${tile(s.total, t.otaStatTotal)}${tile(s.chased, t.otaStatChased)}${tile(s.hosted, t.otaStatHosted)}${tile(s.stations, t.otaStatStations)}${tile(s.today, t.otaStatToday)}</div>
+      ${s.far ? `<div class="hint">${esc(fillIn(t.otaStatFar, { km: Math.round(s.far.km), call: s.far.station }))}</div>` : ''}` : `<div class="hint">${t.otaLogEmpty}</div>`}
+      ${x.awards.length ? `<h3 style="margin-top:8px">🏆 ${t.otaAwards}</h3>${[...x.awards].reverse().map((a) => `<div class="list-row">${esc(a.name)} <small>${new Date(a.time * 1000).toLocaleDateString()}</small></div>`).join('')}` : ''}
+      ${[...x.log].reverse().map((e) => `<div class="list-row"><span title="${e.role === 'chase' ? t.otaRoleChase : t.otaRoleHost}">${e.role === 'chase' ? '↗' : '📡'}</span><div class="grow"><b>${esc(e.station)}</b>${e.grid ? ' ' + esc(e.grid) : ''}${e.km ? ` · ${Math.round(e.km)} km` : ''}
+        <small>${new Date(e.time * 1000).toLocaleString()}${e.text ? ' · ' + esc(e.text) : ''}</small></div></div>`).join('')}</div>
+      <div class="row" style="justify-content:flex-end"><button class="btn secondary close">${t.close}</button></div>`,
+    (d, close) => d.querySelector('.close').addEventListener('click', close));
+  });
+  const send = async () => {
+    const input = q('.o-text');
+    const text = input.value.trim();
+    if (text && await go(text)) input.value = '';
+  };
+  q('.o-send').addEventListener('click', send);
+  q('.o-text').addEventListener('keydown', (e) => { if (e.key === 'Enter') send(); });
+  let seen = 0;
+  this._refreshTab = () => {
+    const box = q('.o-feed');
+    if (!box) return;
+    const x = ota();
+    if (x.unread) {  // open: what the bot said is read
+      x.unread = 0;
+      this._ws({ type: 'aprs_kiss/ota_read' }).then(() => this._renderNav?.());
+    }
+    q('.o-state').textContent = x.awaiting_beacon ? t.otaBeacon : x.hosting ? fillIn(t.otaHosting, { t: hm(x.host_left) })
+      : x.chasing ? fillIn(t.otaChasing, { call: x.chasing }) : t.otaIdle;
+    q('.o-host').hidden = x.hosting;
+    q('.o-stay').hidden = q('.o-chasers').hidden = q('.o-done').hidden = !x.hosting;
+    q('.o-waiting').innerHTML = x.hosting ? x.chasers.map((c) => `<div class="list-row"><div class="grow"><b>👤 ${esc(c)}</b></div><button class="btn o-qsl" data-c="${esc(c)}">✓ ${t.otaQsl}</button></div>`).join('') : '';
+    main.querySelectorAll('.o-qsl').forEach((b) => b.addEventListener('click', () => qsl(b.dataset.c)));
+    box.innerHTML = x.feed.length ? x.feed.map((e) => {
+      if (e.kind === 'note') return `<div class="chatline hint"><span class="t">${time(e.time)}</span>📍 <i>${esc(t.otaNote[e.note] || e.note)}</i></div>`;
+      if (e.kind === 'data') return `<div class="chatline mono" style="color:var(--secondary-text-color)"><span class="t">${time(e.time)}</span>${esc(e.text)}</div>`;
+      const out = e.kind === 'out';
+      return `<div class="chatline ${out ? 'out' : ''}"><span class="t">${time(e.time)}</span><span class="c">${esc(e.from)}:</span>${esc(e.text)}${e.via === 'internet' ? ' 🌐' : ''}${out && STATE_MARK[e.state] ? ` <span title="${esc(t.state[e.state] || '')}">${STATE_MARK[e.state]}</span>` : ''}</div>`;
+    }).join('') : `<div class="hint">${t.otaEmpty}</div>`;
+    if (x.feed.length !== seen) { box.scrollTop = box.scrollHeight; seen = x.feed.length; }
+    this._otaOps?.();
   };
   this._refreshTab();
 };

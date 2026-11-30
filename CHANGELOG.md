@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.8.0] - 2026-11-30
+
+- **APRS OTA in the panel**: its own tab, as in the app. Host an op (by radio), +30 min, who waits for your QSL and
+  the QSL to each, the end; who is on the air (asked anew by itself when the list is old) with the distance, the
+  minutes left and those already worked; chase an op; the log with what it adds up to and the awards; the talk with
+  the bot with each message's state. The tab shows how many of the bot's answers came while you were away.
+- Fixed: the bulletin screen could not send, stop, delete or mark bulletins read (its commands were not registered).
+
 ## [0.7.2] - 2026-11-30
 
 - Core synced with the app's 1.15.1 beta: the APRS OTA log (every QSO and the bot's awards kept in the engine's
