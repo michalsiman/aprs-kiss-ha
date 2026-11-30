@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.10.0] - 2026-11-30
+
+Everything from 0.9.1 – 0.9.5: markers spread only from 500 m in, locator names no longer overlap; core synced
+with the app's 1.17.0.
+
 ## [0.9.5] - 2026-11-30
 
 - Core synced with the app's 1.16.5 beta (saved decimal settings are read back as numbers).
