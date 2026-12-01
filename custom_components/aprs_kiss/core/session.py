@@ -22,6 +22,7 @@ from collections.abc import Awaitable, Callable
 from .ax25 import (
     PF, PID_NO_LAYER3, S_REJ, S_RNR, S_RR, U_DISC, U_DM, U_SABM, U_UA, Address, Frame,
 )
+from .textcodec import TextCodec
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -78,6 +79,7 @@ class Session:
         # binary use (a file transfer): when set, received data goes here as bytes instead of text
         self.on_data: Callable[[bytes], None] | None = None
         self.acked_bytes = 0  # data the other side has acknowledged (progress of a transfer)
+        self.codec = TextCodec()  # UTF-8, or the code page of an older BBS (found from what it sends)
         self._loop = asyncio.get_event_loop()
 
     # ─── frames ───────────────────────────────────────────────────────────
@@ -189,7 +191,7 @@ class Session:
         """Queue text (a line ends with CR, as packet BBSes expect)."""
         if self.state != CONNECTED:
             raise ConnectionError("Not connected")
-        data = text.replace("\r\n", "\r").replace("\n", "\r").encode("utf-8")
+        data = self.codec.encode(text.replace("\r\n", "\r").replace("\n", "\r"))
         for i in range(0, len(data), PACLEN):
             self._queue.append(data[i:i + PACLEN])
         self._pump()
@@ -329,7 +331,7 @@ class Session:
         if self.on_data:
             self.on_data(data)
             return
-        text = data.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
+        text = self.codec.decode(data).replace("\r\n", "\n").replace("\r", "\n")
         if text:
             self._on_text(text)
 

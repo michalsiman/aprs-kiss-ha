@@ -21,7 +21,7 @@ from .ax25 import Address
 _LOGGER = logging.getLogger(__name__)
 
 APP_NAME = "aprs-kiss"
-VERSION = "1.18.2"
+VERSION = "1.18.3"
 # A beta (a pre-release on GitHub, tag vX.Y.Z-beta): betas take the next patch numbers (1.0.1, 1.0.2 …),
 # the next stable release a higher minor one (1.1.0), so updating always goes up.
 BETA = True
@@ -96,6 +96,9 @@ class Config:
     monitor_internet: bool = True  # the frame monitor also shows APRS-IS lines ([IS])
     monitor_dedupe: bool = False  # the frame monitor leaves out copies of a UI frame heard again within 30 s
     monitor_quiet: bool = False  # the frame monitor leaves out the nodes' NODES, BEACON and ID broadcasts
+    monitor_hide_s: bool = False  # the frame monitor leaves out RR, RNR and REJ (a connected link's acknowledgements)
+    terminal_log: bool = False  # each terminal connection's text also goes to a file (logs/DATE_CALL.txt)
+    terminal_texts: str = "73 de {me}"  # the terminal's quick texts, one per line ({me}, {remote} filled in)
     map_muted: bool = False  # map tiles faded, so the station labels stand out
     map_tag_colors: bool = True  # tags coloured by how a station was heard (ours red, tracked blue); off: all white
     map_aprs_symbols: bool = True  # the map's station icons from the aprs.fi set; off: the old emoji

@@ -63,6 +63,8 @@ _LOGGER = logging.getLogger(__name__)
 MONITOR_LINES = 500
 THURSDAY_LINES = 300
 BBS_TICK_SECONDS = 20
+PACKET_DESTINATIONS = frozenset({"NODES", "ID", "BEACON", "MAIL", "FBB", "BBS", "CQ", "QST"})  # packet UI, not APRS
+PACKET_HEARD_MAX = 300
 BBS_BUSY_TEXT = "*** All BBS lines are busy - please try again later ***"
 
 
@@ -188,7 +190,9 @@ class Engine:
         self.bbs_call: Address | None = None
         self.bbs_error = ""
         self.bbs_sessions: dict[str, Session] = {}
-        self._busy: dict[str, Session] = {}  # "all BBS lines are busy" links, each saying so and parting
+        self._busy: dict[str, Session] = {}
+        self.packet_heard: dict[str, dict[str, Any]] = {}  # stations heard on packet (not APRS): MHEARD
+        self._log_failed = False  # "all BBS lines are busy" links, each saying so and parting
         self.gps: GpsReader | PushedGps | None = None
         self.vara: vara_mod.VaraClient | None = None
         # TAK: the stations heard (uid -> event), the GeoChat messages and the position loop
@@ -925,6 +929,7 @@ class Engine:
             self._monitor(f"? undecodable frame ({err}): {raw.hex()}")
             return
         self._monitor(self._monitor_line(frame))
+        self._packet_heard(frame)
         if self.bbs_mode:
             if self.bbs_call and frame.destination == self.bbs_call and not frame.is_ui:
                 self._bbs_frame(frame, [Address(d.call, d.ssid) for d in reversed(frame.path)])
@@ -958,6 +963,28 @@ class Engine:
             elif sess is None:
                 return
         sess.handle(frame)
+
+    def _packet_heard(self, frame: Frame) -> None:
+        """Stations heard on packet, apart from APRS (MHEARD): links, nodes, BBSes; for the terminal's list."""
+        dest = frame.destination.call
+        netrom_frame = frame.pid == netrom.PID_NETROM
+        if frame.is_ui and not netrom_frame and dest not in PACKET_DESTINATIONS:
+            return  # APRS (and chat, TAK): the map and the station list have those
+        kind = ("node" if netrom_frame or dest in ("NODES", "ID") else "bbs" if dest in ("MAIL", "FBB", "BBS")
+                else "link" if not frame.is_ui else "beacon")
+        key = str(frame.source)
+        now = time.time()
+        e = self.packet_heard.get(key)
+        if e is None:
+            e = self.packet_heard[key] = {"call": key, "first": now, "count": 0, "kinds": []}
+        e["last"], e["count"] = now, e["count"] + 1
+        if kind not in e["kinds"]:
+            e["kinds"].append(kind)
+        # the digipeaters that repeated it: the way back to it (none: heard directly)
+        e["path"] = ",".join(str(Address(d.call, d.ssid)) for d in frame.path if d.repeated)
+        if len(self.packet_heard) > PACKET_HEARD_MAX:
+            oldest = min(self.packet_heard.values(), key=lambda x: x["last"])
+            self.packet_heard.pop(oldest["call"], None)
 
     def _digipeat(self, frame: Frame) -> None:
         """Settings › Digipeater: repeat what the path asks of us (only with transmitting on)."""
@@ -1809,7 +1836,7 @@ class Engine:
             if handler is not None:
                 handler.feed(data)
                 return
-            text = data.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
+            text = sess.codec.decode(data).replace("\r\n", "\n").replace("\r", "\n")
             if text:
                 on_text(text)
 
@@ -1950,7 +1977,32 @@ class Engine:
     def _terminal(self, remote: str, kind: str, text: str) -> None:
         entry = {"time": time.time(), "remote": remote, "kind": kind, "text": text}
         self.terminal.append(entry)
+        if self.config.terminal_log:
+            self._log_terminal(entry)
         self._emit("terminal", {"entry": entry})
+
+    def terminal_log_folder(self) -> Path:
+        return (self._folder or data_dir()) / "logs"
+
+    def _log_terminal(self, entry: dict[str, Any]) -> None:
+        """The connection's text in a file of its own per day and station: logs/2026-12-01_OK0BBS.txt. What came
+        in as it came; what we sent after ">>> ", the link's events after "*** " with the time."""
+        when = time.localtime(entry["time"])
+        name = f"{time.strftime('%Y-%m-%d', when)}_{entry['remote'].replace('/', '_')}.txt"
+        text = entry["text"].replace("\r\n", "\n").replace("\r", "\n")
+        if entry["kind"] == "tx":
+            text = "".join(f">>> {line}\n" for line in text.rstrip("\n").split("\n"))
+        elif entry["kind"] == "state":
+            text = f"\n*** {time.strftime('%H:%M:%S', when)} {text.strip()}\n"
+        try:
+            folder = self.terminal_log_folder()
+            folder.mkdir(parents=True, exist_ok=True)
+            with open(folder / name, "a", encoding="utf-8") as f:
+                f.write(text)
+        except OSError as err:
+            if not self._log_failed:
+                _LOGGER.warning("Terminal log not written: %s", err)
+            self._log_failed = True
 
     def connect(self, remote: str, path: str = "", via: str = "ax25") -> None:
         """Connect the terminal: over AX.25 packet through the TNC, or over VARA FM (via="vara")."""
@@ -2011,7 +2063,8 @@ class Engine:
         if sess is None or sess.state == DISCONNECTED:
             return None
         return {"state": sess.state, "attempts": sess.attempts, "max_attempts": CONNECT_ATTEMPTS,
-                "started": sess.connect_started, "last_attempt": sess.last_attempt}
+                "started": sess.connect_started, "last_attempt": sess.last_attempt,
+                "charset": sess.codec.charset if sess.codec.legacy else ""}
 
     # ─── VARA FM sessions for the terminal ────────────────────────────────
 

@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.11.3] - 2026-12-01
+
+Core synced with the app's 1.18.3 beta:
+
+- Letters from older BBSes and nodes: text that is not UTF-8 is read in the code page it reads best in (CP852,
+  ISO 8859-2 or Windows-1250) and our text goes out in it too; a letter split between two frames no longer turns
+  into "�".
+
 ## [0.11.2] - 2026-12-01
 
 Core synced with the app's 1.18.2 beta:
