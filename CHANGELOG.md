@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.10.6] - 2026-12-01
+
+- The APRS map is drawn on the first visit again (it stayed empty, without even the base map). With nothing heard
+  yet it shows Home Assistant's home.
+- The map, symbol and world files are loaded with the panel's version, so a proxy or browser cache (Cloudflare
+  keeps them for hours) can no longer give a new panel an old map, which stopped the panel from loading.
+- Tabs in two groups: APRS first (APRS, APRSOTA, APRSThursday, bulletins), then packet radio (chat, terminal,
+  monitor). The panel opens on APRS.
+
 ## [0.10.5] - 2026-12-01
 
 - Panel no longer freezes on the bulletins or APRSOTA tab when Home Assistant cannot mark them read (it kept
