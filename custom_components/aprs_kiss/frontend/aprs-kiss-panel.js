@@ -254,6 +254,11 @@ class AprsKissPanel extends HTMLElement {
     this._paused = false;
     this._monIs = localStorage.getItem('aprs-kiss-mon-is') !== '0';  // APRS-IS lines in the monitor
     this._error = '';
+    // Home Assistant may set these before this class is defined (the module waits for the map module first):
+    // they then sit on the element itself and hide the setters, so hand them over now
+    for (const k of ['hass', 'narrow', 'panel', 'route']) {
+      if (Object.prototype.hasOwnProperty.call(this, k)) { const v = this[k]; delete this[k]; this[k] = v; }
+    }
   }
 
   set hass(hass) {
@@ -1342,7 +1347,7 @@ AprsKissPanel.prototype._renderMap = async function renderMap(el) {
   if (!el.isConnected) return;
   const cs = (this._hass.language || '').startsWith('cs');
   const sm = new StationMap(L, el, {
-    t: this._t, cs, popup: (h) => this._stationPopup(h), tileToken: () => this._tileToken(), maps: () => this._maps(),
+    t: this._t, cs, home: this._hass.config?.latitude != null ? [this._hass.config.latitude, this._hass.config.longitude] : null, popup: (h) => this._stationPopup(h), tileToken: () => this._tileToken(), maps: () => this._maps(),
   });
   this._L = L;
   this._map = sm.map;
@@ -1353,8 +1358,7 @@ AprsKissPanel.prototype._renderMap = async function renderMap(el) {
   for (const ev of ['pointerdown', 'wheel', 'touchstart']) el.addEventListener(ev, () => { touched = true; }, { passive: true });
   sm.map.on('moveend', () => { if (touched) this._mapView = { center: sm.map.getCenter(), zoom: sm.map.getZoom() }; });
   sm.update(this._mapData());
-  if (this._mapView) sm.map.setView(this._mapView.center, this._mapView.zoom);
-  else sm.fit();
+  if (this._mapView) { sm.map.setView(this._mapView.center, this._mapView.zoom); sm.draw(); } else sm.fit();
   setTimeout(() => sm.map.invalidateSize(), 100);
 };
 

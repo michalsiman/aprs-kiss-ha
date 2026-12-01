@@ -451,6 +451,7 @@ export class StationMap {
   draw() {
     const L = this.L;
     const map = this.map;
+    if (!map._loaded) return;  // no view yet (fit() comes next and draws)
     if (map._popup && map.hasLayer(map._popup)) return;  // don't close a popup being read
     const now = Date.now() / 1000;
     const zoom = map.getZoom();
@@ -509,6 +510,8 @@ export class StationMap {
     if (this.data.me?.lat != null) pts.push([this.data.me.lat, this.data.me.lon]);
     if (pts.length > 1) this.map.fitBounds(pts, { padding: [30, 30], maxZoom: 12 });
     else if (pts.length) this.map.setView(pts[0], 10);
+    else this.map.setView(this.opts.home || [50, 15], this.opts.home ? 9 : 5);  // nothing heard yet: never no map at all
+    this.draw();
   }
 
   // ─── the buttons over the map: base map, filters, trails, stations from the internet ───
