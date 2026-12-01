@@ -1,0 +1,4 @@
+<!doctype html><html><body><pre id=o>loading</pre><script type=module>
+try { await import('/aprs-kiss-panel.js?v=123'); document.getElementById('o').textContent = 'OK ' + !!customElements.get('aprs-kiss-panel'); }
+catch (e) { document.getElementById('o').textContent = 'FAIL ' + e; }
+</script></body></html>

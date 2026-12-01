@@ -2,7 +2,10 @@
 
 // Everything the panel needs comes from Home Assistant: Leaflet is bundled with
 // the integration, and map tiles come through Home Assistant's tile proxy.
-import { StationMap, MAP_CSS, symbolInfo, repeaterLabel, maxAgeMinutes } from './aprs-map.js';
+// the panel's own "?v=…" goes to the files it loads: a proxy or browser that keeps files for hours (Cloudflare)
+// would otherwise hand an old map module to a new panel, and the panel would not load at all
+const { StationMap, MAP_CSS, symbolInfo, repeaterLabel, maxAgeMinutes } = await import(
+  new URL(`./aprs-map.js${new URL(import.meta.url).search}`, import.meta.url).href);
 
 const LEAFLET_JS = new URL('vendor/leaflet-src.esm.js', import.meta.url).href;
 const LEAFLET_CSS = new URL('vendor/leaflet.css', import.meta.url).href;

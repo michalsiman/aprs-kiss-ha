@@ -11,9 +11,9 @@
  *   from Home Assistant, or the bundled basic map (borders, roads, cities; works with no internet).
  */
 
-import { ALL, UNKNOWN } from './symbols.js';
+const { ALL, UNKNOWN } = await import(new URL(`./symbols.js${new URL(import.meta.url).search}`, import.meta.url).href);
 
-const WORLD_URL = new URL('world.json', import.meta.url).href;
+const WORLD_URL = new URL(`world.json${new URL(import.meta.url).search}`, import.meta.url).href;
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 // ─── symbols ──────────────────────────────────────────────────────────────
