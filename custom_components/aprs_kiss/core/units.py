@@ -232,9 +232,12 @@ class Units:
         else:
             raise ValueError("Not a date")
         day = dt.date(y, mo, d)  # ValueError for 31.2.
-        if end:
-            day += dt.timedelta(days=1)
-        return dt.datetime(day.year, day.month, day.day).timestamp()
+        try:
+            if end:
+                day += dt.timedelta(days=1)
+            return dt.datetime(day.year, day.month, day.day).timestamp()
+        except (OverflowError, OSError):
+            raise ValueError("Date out of range") from None
 
     def calendar_locale(self, language: str) -> tuple[str, str | None]:
         """(language, country) for the date picker: its month names in the app's language and the week starting

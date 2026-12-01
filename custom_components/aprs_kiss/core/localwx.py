@@ -6,6 +6,7 @@ Only stations within RADIUS_KM and reports younger than MAX_AGE_SECONDS count.
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from .tracker import distance_m
@@ -17,7 +18,7 @@ FIELDS = ("temperature", "humidity", "pressure")
 
 
 def _number(value: Any) -> float | None:
-    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) else None
 
 
 def around(heard: dict[str, dict[str, Any]], here: tuple[float, float] | None, now: float,
@@ -38,7 +39,7 @@ def around(heard: dict[str, dict[str, Any]], here: tuple[float, float] | None, n
         at = entry.get("weather_at") or entry.get("last_heard") or 0
         if now - at > max_age:
             continue
-        lat, lon = entry.get("latitude"), entry.get("longitude")
+        lat, lon = _number(entry.get("latitude")), _number(entry.get("longitude"))
         if lat is None or lon is None:
             continue
         metres = distance_m(here[0], here[1], lat, lon)

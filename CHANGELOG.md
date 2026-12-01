@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.11.1] - 2026-12-01
+
+Core synced with the app's 1.18.1 beta:
+
+- APRS OTA: the position for a chase goes the way the CHASE went – by the internet too, also without radio.
+- Transmit stays as it was when the callsign changes: on stays on, off stays off.
+- Sturdier input checks: nonsense numbers (NaN, infinity) refused or skipped, a bad Content-Length or a date at
+  the end of the calendar no longer breaks the objects API, an object can be renamed also with the most out.
+
 ## [0.11.0] - 2026-12-01
 
 Everything from 0.10.1 – 0.10.6, core synced with the app's 1.18.0:

@@ -75,7 +75,10 @@ class DosMap:
 
 
 def _number(text: str) -> float:
-    return float(text.strip().split()[0]) if text.strip() else 0.0
+    value = float(text.strip().split()[0]) if text.strip() else 0.0
+    if not math.isfinite(value):
+        raise ValueError("non-finite")
+    return value
 
 
 def parse(text: str, path: Path | str = "map.map") -> DosMap:
@@ -86,8 +89,10 @@ def parse(text: str, path: Path | str = "map.map") -> DosMap:
     while len(header) < 8 and i < len(lines):
         value = lines[i].split(",", 1)[0].strip()
         i += 1
-        if len(header) == 7 or value.startswith("*"):  # the 8th line is a free comment
+        if len(header) == 7:  # the 8th line is a free comment
             header.append(0.0)
+            continue
+        if value.startswith("*"):
             continue
         try:
             header.append(_number(value))
@@ -163,7 +168,7 @@ def _label(line: str) -> Label | None:
         except ValueError:
             color = 15
         text = text[3:]
-    if not (-90 <= lat <= 90):
+    if not (math.isfinite(lat) and math.isfinite(lon_west) and math.isfinite(rng)) or not (-90 <= lat <= 90):
         return None
     return Label(text[:12], lat, -lon_west, rng, color % 16, symbol)
 

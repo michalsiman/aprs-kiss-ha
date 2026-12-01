@@ -140,7 +140,8 @@ class Objects:
         if start and until and until <= start:
             raise ValueError("The end comes before the start")
         old = self.get(name)
-        if old is None and len(self.live()) >= MAX_OBJECTS:
+        replacing = self.get(replaces) if replaces and replaces.strip() != name else None
+        if old is None and replacing is None and len(self.live()) >= MAX_OBJECTS:
             raise ValueError(f"At most {MAX_OBJECTS} objects")
         entry = {"name": name, "lat": round(lat, 6), "lon": round(lon, 6), "symbol": symbol,
                  "comment": aprs.clean_text(plain(comment or ""), COMMENT_MAX), "mhz": mhz or None, "tone": tone or None,
@@ -168,6 +169,7 @@ class Objects:
         if on and entry.get("until") and entry["until"] <= now:
             raise ValueError("The end date has passed")
         entry.update(off=not on, next=max(now, entry.get("start") or 0) if on else now, step=0)
+        entry.pop("retract", None)
         entry.pop("fails", None)
         entry.pop("ended", None)
         if not on and not entry.get("on_air"):
@@ -185,6 +187,7 @@ class Objects:
         for e in self.live():
             if not e.get("off") and e.get("until") and e["until"] <= now:
                 e.update(off=True, ended=True, next=now if e.get("on_air") else None, step=0)
+                e.pop("retract", None)
                 ended.append(e)
         return ended
 
@@ -197,6 +200,7 @@ class Objects:
             self.forget(entry["name"])
             return entry
         entry.update(killed=True, next=time.time() if now is None else now, step=0)
+        entry.pop("retract", None)
         return entry
 
     def forget(self, name: str) -> None:
@@ -267,9 +271,12 @@ def parse_day(text: str | None, end: bool = False, today: float | None = None) -
     else:
         raise ValueError("Not a date")
     day = dt.date(y, mo, d)  # ValueError for 31.2.
-    if end:
-        day += dt.timedelta(days=1)
-    return dt.datetime(day.year, day.month, day.day).timestamp()
+    try:
+        if end:
+            day += dt.timedelta(days=1)
+        return dt.datetime(day.year, day.month, day.day).timestamp()
+    except (OverflowError, OSError):
+        raise ValueError("Date out of range") from None
 
 
 def day_text(ts: float | None, end: bool = False, iso: bool = False) -> str:

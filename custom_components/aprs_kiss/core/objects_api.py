@@ -22,6 +22,7 @@ import datetime as dt
 import hmac
 import json
 import logging
+import math
 import secrets
 import time
 import urllib.parse
@@ -65,6 +66,8 @@ def parse_time(value: Any, end: bool = False) -> float | None:
     if value in (None, ""):
         return None
     if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if not math.isfinite(value):
+            raise ApiError(400, "start/until: a finite number")
         return float(value)
     if not isinstance(value, str):
         raise ApiError(400, "start/until: an ISO 8601 date or time, or null")
@@ -76,9 +79,9 @@ def parse_time(value: Any, end: bool = False) -> float | None:
             raise ApiError(400, f"Not a date: {value}") from None
     try:
         moment = dt.datetime.fromisoformat(text.replace("Z", "+00:00"))
-    except ValueError:
+        return moment.timestamp()  # naive: local time
+    except (ValueError, OverflowError, OSError):
         raise ApiError(400, f"Not an ISO 8601 time: {value}") from None
-    return moment.timestamp()  # naive: local time
 
 
 def state_of(entry: dict[str, Any], now: float | None = None) -> str:
@@ -106,6 +109,8 @@ def _number(body: dict, key: str, default: Any = None) -> Any:
         return None
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ApiError(400, f"{key}: a number")
+    if not math.isfinite(value):
+        raise ApiError(400, f"{key}: a finite number")
     return value
 
 
@@ -212,7 +217,12 @@ class ObjectsApi:
                 break
             k, _, v = h.partition(":")
             headers[k.strip().lower()] = v.strip()
-        length = int(headers.get("content-length") or 0)
+        try:
+            length = int(headers.get("content-length") or 0)
+        except ValueError:
+            raise ApiError(400, "Invalid Content-Length") from None
+        if length < 0:
+            raise ApiError(400, "Invalid Content-Length")
         if length > MAX_BODY:
             raise ApiError(413, "The body is too big")
         raw = await reader.readexactly(length) if length else b""

@@ -140,6 +140,7 @@ class Engine:
         self.ota_log: list[dict[str, Any]] = []  # every QSO, kept for good (Deník: the statistics)
         self.ota_awards: list[dict[str, Any]] = []  # what the bot said we earned
         self.ota_seen = 0.0  # the bot's answers up to this time were read (the APRS OTA screen was open)
+        self._ota_chase_via = "both"  # the way our last CHASE went: the bot's position request is answered so too
         self._ota_chaser_grids: dict[str, str] = {}  # chasers' locators, from the bot's relays (for the log)
         self.ota_ops: dict[str, ota.Op] = {}  # by station, from CQ! and INFO!
         self.ota_ops_heard = 0.0  # when the last CQ! answer came
@@ -1625,16 +1626,20 @@ class Engine:
 
     async def _ota_beacon(self, why: str) -> None:
         """The position report the bot asked for, from this very station: by radio only for our own op
-        (the bot takes a host's beacon only from RF), as the settings say for a chase."""
+        (the bot takes a host's beacon only from RF); for a chase the way our CHASE went (radio, internet or
+        both – then sent when either way gets it out, so a missing TNC does not stop it going by the internet)."""
         position = self.my_position()
         note = "ota_no_position"
         if position and not self.exclusive_mode:
-            try:
-                await self._send_own_position(*position, to_is=False if why == "HOST" else None)
-                note = "ota_beacon_sent"
-            except (TransmitRefused, ConnectionError) as err:
-                _LOGGER.debug("OTA beacon not sent: %s", err)
-                note = "ota_beacon_failed"
+            via = "radio" if why == "HOST" else self._ota_chase_via
+            ways = {"radio": [(True, False)], "internet": [(False, True)]}.get(via, [(False, True), (True, False)])
+            note = "ota_beacon_failed"
+            for rf, to_is in ways:
+                try:
+                    await self._send_own_position(*position, to_is=to_is, rf=rf)
+                    note = "ota_beacon_sent"
+                except (TransmitRefused, ConnectionError) as err:
+                    _LOGGER.debug("OTA beacon not sent (%s): %s", "radio" if rf else "internet", err)
         self._ota_add({"time": time.time(), "from": str(self.me), "text": "", "kind": "note", "note": note})
 
     def _ota_log_qso(self, entry: dict[str, Any]) -> None:
@@ -1696,6 +1701,8 @@ class Engine:
             via = "radio"
         msg = await self.station.send_message(ota.BOT, text, via=via)
         self.ota_limiter.note(command, now)
+        if command == "CHASE":
+            self._ota_chase_via = via
         state = self.ota_state
         words = text.split()
         target, said = "", ""
