@@ -4,6 +4,11 @@ A KISS TNC only sends and receives frames, so the link layer runs here:
 SABM/UA to connect, I frames numbered N(S)/N(R) with a window of K frames,
 RR/REJ acknowledgements, T1 retransmission (go-back-N) up to N2 tries, a T3
 idle poll, and DISC/UA to disconnect. Incoming connections can be accepted.
+
+T1 grows with the digipeaters on the way (each one repeats every frame, so the answer takes longer) and,
+on a connected link, with each try in a row (linear back-off, as the Linux kernel does): a busy channel
+gets fewer needless repeats. A FRMR from the other side (it could not make sense of a frame) resets the
+link: SABM again, as the AX.25 spec asks, instead of hanging on until N2 runs out.
 """
 
 from __future__ import annotations
@@ -27,7 +32,9 @@ DISCONNECTING = "disconnecting"
 
 PACLEN = 128        # bytes of text per I frame
 WINDOW = 4          # K: unacknowledged I frames at most
-T1 = 12.0           # seconds to wait for an acknowledgement (1200 Bd, a digipeater or two)
+T1 = 10.0           # seconds to wait for an acknowledgement on a direct link (1200 Bd)
+T1_PER_DIGI = 0.5   # … and half as long again for each digipeater on the path
+T1_BACKOFF_MAX = 3  # a try in a row waits T1, 2×T1, 3×T1, then 3×T1 (connected only: connecting stays brisk)
 T2 = 1.0            # delay before acknowledging, so several frames get one RR
 T3 = 300.0          # idle link check
 N2 = 8              # tries before the link is given up
@@ -100,7 +107,14 @@ class Session:
     def _start_t1(self) -> None:
         if self._t1:
             self._t1.cancel()
-        self._t1 = self._loop.call_later(T1, self._t1_expired)
+        self._t1 = self._loop.call_later(self.t1_seconds(), self._t1_expired)
+
+    def t1_seconds(self) -> float:
+        """How long to wait for the answer now: longer over digipeaters, and longer with each repeat."""
+        base = T1 * (1 + T1_PER_DIGI * len(self.path))
+        if self.state == CONNECTING:
+            return base
+        return base * min(1 + self._retries, T1_BACKOFF_MAX)
 
     def _stop_t1(self) -> None:
         if self._t1:
@@ -188,6 +202,20 @@ class Session:
             self._queue.append(data[i:i + PACLEN])
         self._pump()
 
+    def _reset_link(self, reason: str) -> None:
+        """Establish the link again (AX.25: after FRMR). Frames not acknowledged are dropped, as the spec and the
+        Linux kernel do (the other side may have them already); text not yet sent waits for the new link."""
+        self._stop_timers()
+        self._unacked.clear()
+        self.vs = self.vr = self.va = 0
+        self._retries = 0
+        self._reject_sent = self._peer_busy = False
+        self.attempts = 1
+        self.last_attempt = time.time()
+        self._set_state(CONNECTING, reason)
+        self._send(U_SABM | PF, command=True)
+        self._start_t1()
+
     def _pump(self) -> None:
         while self._queue and not self._peer_busy and (self.vs - self.va) % 8 < WINDOW:
             info = self._queue.pop(0)
@@ -226,8 +254,13 @@ class Session:
                 self._retries = 0
                 self._set_state(CONNECTED, f"connected to {self.remote}")
                 self._restart_t3()
+                self._pump()  # text queued before a link reset goes on
             elif self.state == DISCONNECTING:
                 self._set_state(DISCONNECTED, "disconnected")
+            return
+        if kind == "FRMR":
+            if self.state == CONNECTED:
+                self._reset_link(f"link reset: {self.remote} rejected a frame (FRMR)")
             return
         if kind == "DM":
             if self.state == CONNECTING:

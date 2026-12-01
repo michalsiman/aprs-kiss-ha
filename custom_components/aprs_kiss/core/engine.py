@@ -7,6 +7,7 @@ listeners added with `add_listener(callback)` as `callback(kind, data)`:
     "monitor"       {"line": str}                   one frame, TNC style
     "terminal"      {"entry": {...}}                text of a connected session
     "state"         {"remote": str, "state": str}   a session changed state
+    "bell"          {"remote": str}                 the other side of a connected link sent :BELL
     "chat"          {"entry": {...}}                packet chat line
     "aprs_message"  {"message": {...}}              an APRS message in or out (history item)
     "message"       {...}                           an APRS message addressed to us (for notifications)
@@ -20,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import logging
 import math
 import random
@@ -37,9 +39,9 @@ from . import objects as objects_mod
 from . import objects_api
 from .hearing import Hearing
 from .aprsis import AprsIsClient, gate_to_is, passcode, third_party
-from .ax25 import PF, U_DM, Address, Frame, frequency_command
+from .ax25 import PF, U_DM, U_SABM, Address, Frame, frequency_command
 from .bbs import BbsConfigError, BbsServer
-from . import digipeater, tak, uvcore, yapp
+from . import digipeater, netrom, tak, uvcore, yapp
 from .tracker import Tracker, course_speed, distance_m
 from . import routes
 from .station import _track as station_track
@@ -61,6 +63,12 @@ _LOGGER = logging.getLogger(__name__)
 MONITOR_LINES = 500
 THURSDAY_LINES = 300
 BBS_TICK_SECONDS = 20
+BBS_BUSY_TEXT = "*** All BBS lines are busy - please try again later ***"
+
+
+def is_bell(line: str) -> bool:
+    """":BELL" or ":RING" alone on a line (any case): the other side of a connected link rings our bell."""
+    return line.strip().upper() in (":BELL", ":RING")
 THURSDAY_DUPLICATE_SECONDS = 15 * 60
 OTA_LINES = 300
 OTA_DUPLICATE_SECONDS = 120  # the bot's answer heard by radio and over the internet: once
@@ -180,6 +188,7 @@ class Engine:
         self.bbs_call: Address | None = None
         self.bbs_error = ""
         self.bbs_sessions: dict[str, Session] = {}
+        self._busy: dict[str, Session] = {}  # "all BBS lines are busy" links, each saying so and parting
         self.gps: GpsReader | PushedGps | None = None
         self.vara: vara_mod.VaraClient | None = None
         # TAK: the stations heard (uid -> event), the GeoChat messages and the position loop
@@ -371,7 +380,11 @@ class Engine:
 
     @staticmethod
     def _monitor_line(frame: Frame) -> str:
-        """TNC-style line; TAK frames (binary protobuf) are shown decoded."""
+        """TNC-style line; TAK frames (binary protobuf) and NET/ROM (PID 0xCF) are shown decoded."""
+        if frame.pid == netrom.PID_NETROM and frame.info:
+            text = netrom.describe(frame.info, frame.destination.call)
+            if text:
+                return f"{dataclasses.replace(frame, info=b'').monitor()}: {text}"
         if frame.is_ui and frame.destination.call in (tak.DESTINATION, uvcore.DESTINATION):
             text = (tak.monitor_text if frame.destination.call == tak.DESTINATION else uvcore.monitor_text)(frame.info)
             if text:
@@ -589,6 +602,12 @@ class Engine:
         if sess is None or sess.state == DISCONNECTED:
             if frame.kind == "SABM" and self.station.tx_enabled and self.bbs and self.bbs.can_accept(key):
                 sess = self._new_bbs_session(frame.source, back)
+            elif key in self._busy and self._busy[key].state != DISCONNECTED:
+                self._busy[key].handle(frame)  # the "all lines busy" link, saying it and parting
+                return
+            elif frame.kind == "SABM" and self.station.tx_enabled and self.bbs and self.bbs.allowed(key):
+                self._busy_session(frame.source, back)
+                return
             else:
                 if (frame.kind == "SABM" or (frame.command and frame.poll_final)) and self.station.tx_enabled:
                     reply = Frame(frame.source, self.bbs_call, back, b"", U_DM | (PF if frame.poll_final else 0),
@@ -596,6 +615,22 @@ class Engine:
                     self._spawn(self._send_quietly(reply.encode()))
                 return
         sess.handle(frame)
+
+    def _busy_session(self, remote: Address, path: list[Address]) -> None:
+        """Every BBS line is taken: connect, say so, and part (the caller learns why, a DM would not tell)."""
+        sess = Session(self.bbs_call, remote, path, self.send_frame, lambda _t: None, lambda _s, _r: None)
+
+        def on_state(state: str, _reason: str) -> None:
+            if state == CONNECTED:
+                with contextlib.suppress(ConnectionError):
+                    sess.send_text(BBS_BUSY_TEXT + "\r")
+                sess.disconnect()
+            elif state == DISCONNECTED:
+                self._busy.pop(str(remote), None)
+
+        sess._on_state = on_state
+        self._busy[str(remote)] = sess
+        sess.handle(Frame(self.bbs_call, remote, [], b"", U_SABM | PF, None, True))
 
     def _new_bbs_session(self, remote: Address, path: list[Address]) -> Session:
         key = str(remote)
@@ -1763,6 +1798,8 @@ class Engine:
 
         def on_text(text: str) -> None:
             self._terminal(key, "rx", text)
+            if any(is_bell(line) for line in text.split("\n")):
+                self._emit("bell", {"remote": key})
 
         def on_data(data: bytes) -> None:
             """A file transfer once it starts (YAPP), otherwise text for the terminal."""

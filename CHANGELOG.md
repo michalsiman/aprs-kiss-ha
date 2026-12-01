@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.11.2] - 2026-12-01
+
+Core synced with the app's 1.18.2 beta:
+
+- Sturdier packet connections: the wait for an answer grows with the digipeaters on the way and with each repeat
+  in a row; a FRMR from the other side sets the link up again instead of leaving it hanging.
+- NET/ROM frames are decoded in the monitor (the nodes' route lists, network packets).
+- The BBS tells a caller "All BBS lines are busy" when every line is taken, instead of a silent refusal.
+
 ## [0.11.1] - 2026-12-01
 
 Core synced with the app's 1.18.1 beta:

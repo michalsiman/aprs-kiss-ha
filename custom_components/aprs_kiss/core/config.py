@@ -21,7 +21,7 @@ from .ax25 import Address
 _LOGGER = logging.getLogger(__name__)
 
 APP_NAME = "aprs-kiss"
-VERSION = "1.18.1"
+VERSION = "1.18.2"
 # A beta (a pre-release on GitHub, tag vX.Y.Z-beta): betas take the next patch numbers (1.0.1, 1.0.2 …),
 # the next stable release a higher minor one (1.1.0), so updating always goes up.
 BETA = True
@@ -94,6 +94,8 @@ class Config:
     language: str = ""  # "", "cs" or "en"; empty = from the system
     show_internet: bool = True  # map and station list also show stations seen only on APRS-IS
     monitor_internet: bool = True  # the frame monitor also shows APRS-IS lines ([IS])
+    monitor_dedupe: bool = False  # the frame monitor leaves out copies of a UI frame heard again within 30 s
+    monitor_quiet: bool = False  # the frame monitor leaves out the nodes' NODES, BEACON and ID broadcasts
     map_muted: bool = False  # map tiles faded, so the station labels stand out
     map_tag_colors: bool = True  # tags coloured by how a station was heard (ours red, tracked blue); off: all white
     map_aprs_symbols: bool = True  # the map's station icons from the aprs.fi set; off: the old emoji
@@ -128,6 +130,7 @@ class Config:
     stations_sort: str = "time"  # the Stations list: "time" (last heard first), "distance" (nearest first), "call"
     map_count: bool = True  # under the map's buttons: how many stations are on the map
     map_weather: bool = True  # the map's corner shows the temperature from the weather stations around us
+    map_radar: bool = False  # weather radar over the online map (NEXRAD in the US, LibreWXR elsewhere)
     map_max_age_min: int = 120  # the map and the station list show stations heard in the last … minutes (0 = all)
     map_objects: bool = True  # APRS objects on the map (the filter's "Show objects"); off hides them all
     map_filters: str = ""  # the map shows only these kinds of stations ("weather,moving,road"); empty = all

@@ -93,11 +93,15 @@ class BbsServer:
 
     # ─── connections ──────────────────────────────────────────────────────
 
-    def can_accept(self, remote: str) -> bool:
+    def allowed(self, remote: str) -> bool:
+        """May this station use the BBS at all (not denied, on the list when only listed users may)?"""
         call = base_call(remote)
         if call in self.settings.deny:
             return False
-        if self.settings.access_mode == "list" and self.users.get(call) is None and call != self.sysop:
+        return not (self.settings.access_mode == "list" and self.users.get(call) is None and call != self.sysop)
+
+    def can_accept(self, remote: str) -> bool:
+        if not self.allowed(remote):
             return False
         return len(self.conns) < self.settings.max_sessions or remote.upper() in self.conns
 
