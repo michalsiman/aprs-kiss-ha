@@ -93,6 +93,7 @@ def normalize_reference(text: str) -> str:
 def mhz(text: str) -> str:
     """The frequency in MHz as the gateways want it: "7.032", "145.5"; kHz (> 1000) is converted."""
     raw = (text or "").strip().lower().replace(",", ".")
+    explicit_mhz = bool(re.search(r"\s*(mhz|mh|m)$", raw))
     raw = re.sub(r"\s*(mhz|mh|m)$", "", raw)
     khz = raw.endswith("khz") or raw.endswith("k")
     raw = re.sub(r"\s*(khz|k)$", "", raw)
@@ -100,7 +101,7 @@ def mhz(text: str) -> str:
         value = float(raw)
     except ValueError:
         raise SpotError("spot_bad_freq") from None
-    if khz or value >= 1000:
+    if khz or (not explicit_mhz and value >= 1000):
         value /= 1000
     if not 0.1 <= value <= 300000:
         raise SpotError("spot_bad_freq")

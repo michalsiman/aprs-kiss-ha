@@ -174,14 +174,14 @@ class AprsIsClient:
                 delay = min(delay * 2, RECONNECT_MAX)
                 continue
             self._writer = writer
-            login = f"user {self.callsign} pass {self.code} vers {self.software}"
-            if self.filter:
-                login += f" filter {self.filter}"
-            writer.write((login + "\r\n").encode())
-            await writer.drain()
-            self._set(True)
-            delay = RECONNECT_MIN
             try:
+                login = f"user {self.callsign} pass {self.code} vers {self.software}"
+                if self.filter:
+                    login += f" filter {self.filter}"
+                writer.write((login + "\r\n").encode())
+                await writer.drain()
+                self._set(True)
+                delay = RECONNECT_MIN
                 while not self._stop.is_set():
                     raw = await asyncio.wait_for(reader.readline(), KEEPALIVE * 2)
                     if not raw:

@@ -89,6 +89,7 @@ class KissConnection:
         self._on_frame = on_frame
         self._on_state = on_state
         self._writer: asyncio.StreamWriter | None = None
+        self._write_lock = asyncio.Lock()
         self._task: asyncio.Task | None = None
         self._stop = asyncio.Event()
         self.connected = False
@@ -140,9 +141,9 @@ class KissConnection:
             delay = RECONNECT_MIN
             self._set_state(True)
             _LOGGER.info("Connected to KISS TNC")
-            await self._send_parameters()
             decoder = KissDecoder()
             try:
+                await self._send_parameters()
                 while not self._stop.is_set():
                     data = await reader.read(1024)
                     if not data:
@@ -152,7 +153,7 @@ class KissConnection:
                             self._on_frame(frame)
                         except Exception:  # noqa: BLE001 - one bad frame must not drop the link
                             _LOGGER.exception("Error handling a received frame")
-            except (OSError, ConnectionError) as err:
+            except (OSError, ConnectionError, asyncio.TimeoutError) as err:
                 self.last_error = str(err) or type(err).__name__
                 _LOGGER.warning("KISS TNC connection lost: %s", self.last_error)
             finally:
@@ -189,10 +190,11 @@ class KissConnection:
             await self._write(kiss_frame(bytes((max(0, min(255, s.persistence)),)), CMD_PERSISTENCE))
 
     async def _write(self, data: bytes) -> None:
-        if self._writer is None:
-            raise ConnectionError("KISS TNC is not connected")
-        self._writer.write(data)
-        await self._writer.drain()
+        async with self._write_lock:
+            if self._writer is None:
+                raise ConnectionError("KISS TNC is not connected")
+            self._writer.write(data)
+            await self._writer.drain()
 
     async def send_hardware(self, payload: bytes) -> None:
         """A KISS SetHardware command (the TNC's own, e.g. a radio's frequency)."""

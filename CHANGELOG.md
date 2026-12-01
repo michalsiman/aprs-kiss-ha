@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.10.2] - 2026-12-01
+
+- Core synced with the app's 1.17.2 beta: KISS writes no longer interleave and a TNC or APRS-IS that fails right
+  after connecting reconnects cleanly; our own packet gated back from the internet is ignored; APRSOTA
+  "@CALL QSL" is logged with the chaser; spots above 1 GHz keep their frequency.
+
 ## [0.10.1] - 2026-11-30
 
 - Core synced with the app's 1.17.1 beta (an APRSOTA host's "@CALL QSL" counts as a QSL, not a chase).

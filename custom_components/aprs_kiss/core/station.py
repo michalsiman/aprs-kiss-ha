@@ -149,7 +149,7 @@ class Station:
         if packet.get("format") == "message" and self._for_me(packet.get("addresse")):
             self._handle_message(packet, now, via_is=False)
         inner = packet.get("thirdparty")
-        if isinstance(inner, dict) and inner.get("from") and inner["from"] != self.me:
+        if isinstance(inner, dict) and inner.get("from") and inner["from"].strip().upper() != str(self.me):
             # An iGate (or a gateway) relayed this station to our radio. Its position goes on the
             # map and a message for us is ours: the ack goes back by radio for the iGate to pass on.
             inner = {**inner, "gated_by": str(frame.source), "received_at": now}

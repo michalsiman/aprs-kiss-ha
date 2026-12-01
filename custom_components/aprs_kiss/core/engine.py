@@ -1604,10 +1604,10 @@ class Engine:
         state = self.ota_state
         words = text.split()
         target, said = "", ""
-        if command == "QSL" and len(words) > 1:
-            target, said = words[1].lstrip("@"), " ".join(words[2:])
-        elif text.startswith("@") and state.hosting and len(words) > 1 and words[1].upper() == "QSL":
+        if text.startswith("@") and len(words) > 1 and words[1].upper() == "QSL":
             target, said = words[0][1:], " ".join(words[2:])
+        elif command == "QSL" and len(words) > 1:
+            target, said = words[1].lstrip("@"), " ".join(words[2:])
         if target:  # our QSL to a chaser on our op: a QSO in the log
             state.chasers = [c for c in state.chasers if ota.base_call(c) != ota.base_call(target)]
             self._ota_log_qso(ota.qso(now, "host", target, said, self._ota_chaser_grids.get(ota.base_call(target)),

@@ -172,7 +172,7 @@ def parse_info(text: str, now: float) -> tuple[str, str, Op | str | None] | None
 def parse_de(text: str) -> tuple[str, str | None, str, bool] | None:
     """A relay: 'DE OK2XYZ-9 JN89ab hello' (a chaser, to the host) → ("OK2XYZ-9", "JN89ab", "hello", False);
     'DE OK1ABC-7 QSL thx 73' (the host's QSL, to the chaser) → ("OK1ABC-7", None, "thx 73", True)."""
-    words = text.strip().split(" ")
+    words = text.strip().split()
     if len(words) < 2 or words[0].upper() != "DE":
         return None
     call = words[1].upper()
@@ -398,8 +398,9 @@ def log_from_feed(feed, here: tuple[float, float] | None = None) -> tuple[list[d
         if e.get("kind") == "out":
             if command_of(text) == "QSL" and len(text.split()) > 1:
                 words = text.split()
-                call = words[1].lstrip("@")
-                log.append(qso(now, "host", call, " ".join(words[2:]), grids.get(base_call(call)), here=here))
+                call = words[0][1:] if words[0].startswith("@") else words[1].lstrip("@")
+                if call:
+                    log.append(qso(now, "host", call, " ".join(words[2:]), grids.get(base_call(call)), here=here))
             continue
         de = parse_de(text)
         if de and de[3]:
