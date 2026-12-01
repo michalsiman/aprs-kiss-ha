@@ -388,6 +388,15 @@ class AprsKissPanel extends HTMLElement {
     this._render();
   }
 
+  // marking things read while a tab is drawn: a failure must not redraw the tab (it would ask again, for ever)
+  async _wsQuiet(msg) {
+    try {
+      return await this._hass.callWS({ ...msg, entry_id: this._state?.entry_id });
+    } catch {
+      return null;
+    }
+  }
+
   async _loadExtra() {
     try {
       this._extra = await this._hass.callWS({ type: 'aprs_kiss/extra', entry_id: this._state.entry_id });
@@ -1564,7 +1573,7 @@ AprsKissPanel.prototype._renderBulletins = function renderBulletins(main) {
   };
   q('.b-send').addEventListener('click', send);
   q('.b-text').addEventListener('keydown', (e) => { if (e.key === 'Enter') send(); });
-  this._ws({ type: 'aprs_kiss/bulletin_read' });
+  this._wsQuiet({ type: 'aprs_kiss/bulletin_read' });
   const fresh = new Set();
   this._refreshTab = () => {
     const box = q('.b-list');
@@ -1820,7 +1829,7 @@ AprsKissPanel.prototype._renderOta = function renderOta(main) {
     const x = ota();
     if (x.unread) {  // open: what the bot said is read
       x.unread = 0;
-      this._ws({ type: 'aprs_kiss/ota_read' }).then(() => this._renderNav?.());
+      this._wsQuiet({ type: 'aprs_kiss/ota_read' }).then(() => this._renderNav?.());
     }
     q('.o-state').textContent = x.awaiting_beacon ? t.otaBeacon : x.hosting ? fillIn(t.otaHosting, { t: hm(x.host_left) })
       : x.chasing ? fillIn(t.otaChasing, { call: x.chasing }) : t.otaIdle;
