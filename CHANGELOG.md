@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.12.0] - 2026-12-01
+
+Everything from 0.11.1 – 0.11.3, core synced with the app's 1.19.0:
+
+- APRS OTA: the position for a chase goes the way the CHASE went – over the internet too, also without radio.
+- Transmit stays as it was when the callsign changes: on stays on, off stays off.
+- Sturdier packet connections: the wait for an answer grows with the digipeaters on the way and with each repeat
+  in a row; a FRMR from the other side sets the link up again instead of leaving it hanging.
+- Letters from older BBSes and nodes (CP852, ISO 8859-2, Windows-1250) read right, and ours go out in their code
+  page too.
+- NET/ROM frames are decoded in the monitor; the BBS tells a caller "All BBS lines are busy" when every line is
+  taken.
+- Sturdier input checks: nonsense numbers (NaN, infinity) refused or skipped, a bad Content-Length or a date at the
+  end of the calendar no longer breaks the objects API.
+
 ## [0.11.3] - 2026-12-01
 
 Core synced with the app's 1.18.3 beta:
