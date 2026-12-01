@@ -10,6 +10,7 @@ sender's callsign. Amateur radio: nothing is encrypted.
 
 from __future__ import annotations
 
+import math
 import re
 import struct
 import time
@@ -36,6 +37,8 @@ ALL_CHAT = "All Chat Rooms"  # ATAK's room for everybody; the compact form on th
 # ─── protobuf, the few wire types TAK uses ──────────────────────────────────
 
 def _varint(value: int) -> bytes:
+    if value < 0:
+        raise ValueError("negative varint")
     out = bytearray()
     while True:
         b = value & 0x7F
@@ -88,6 +91,8 @@ def _fields(data: bytes):
             value = data[i:i + length]
             i += length
         elif wire == 5:
+            if i + 4 > n:
+                raise ValueError("truncated float")
             value = struct.unpack_from("<f", data, i)[0]
             i += 4
         else:
@@ -158,14 +163,17 @@ def decode(data: bytes) -> TakEvent:
     event_bytes = next((v for n, w, v in _fields(data) if n == 2 and w == 2), None)
     if event_bytes is None:
         raise ValueError("no CotEvent")
-    ev = TakEvent(type="", uid="", lat=0.0, lon=0.0)
+    ev = TakEvent(type="", uid="", lat=0.0, lon=0.0, hae=0.0, ce=0.0, le=0.0)
     for number, wire, value in _fields(event_bytes):
         if wire == 2 and number in (1, 5, 9):
             setattr(ev, {1: "type", 5: "uid", 9: "how"}[number], value.decode("utf-8", "replace"))
         elif wire == 0 and number in (6, 7, 8):
             setattr(ev, {6: "time_ms", 7: "start_ms", 8: "stale_ms"}[number], value)
         elif wire == 1 and number in (10, 11, 12, 13, 14):
-            setattr(ev, {10: "lat", 11: "lon", 12: "hae", 13: "ce", 14: "le"}[number], value)
+            if number in (10, 11) and not math.isfinite(value):
+                raise ValueError("non-finite coordinate")
+            if math.isfinite(value):
+                setattr(ev, {10: "lat", 11: "lon", 12: "hae", 13: "ce", 14: "le"}[number], value)
         elif wire == 2 and number == 15:
             _read_detail(ev, value)
     if not ev.type or not ev.uid:
@@ -199,9 +207,9 @@ def _read_detail(ev: TakEvent, data: bytes) -> None:
                     ev.battery = v
         elif number == 7:
             for n, w, v in _fields(value):
-                if w == 1 and n == 1:
+                if w == 1 and n == 1 and math.isfinite(v):
                     ev.speed = v
-                elif w == 1 and n == 2:
+                elif w == 1 and n == 2 and math.isfinite(v):
                     ev.course = v
 
 
@@ -256,8 +264,10 @@ def geochat_events(uid: str, callsign: str, text: str, to_uid: str = "", to_call
 def read_chat(xml_detail: str) -> dict[str, str]:
     """Sender, room and text of a GeoChat detail (as ATAK writes it)."""
     def attr(tag: str, name: str) -> str:
-        m = re.search(rf"<{tag}\b[^>]*\b{name}=\"([^\"]*)\"", xml_detail)
-        return _unescape(m.group(1)) if m else ""
+        m = re.search(rf"<{tag}\b[^>]*\b{name}=(?:\"([^\"]*)\"|'([^']*)')", xml_detail)
+        if not m:
+            return ""
+        return _unescape(m.group(1) if m.group(1) is not None else m.group(2))
     m = re.search(r"<remarks\b[^>]*>(.*?)</remarks>", xml_detail, re.S)
     return {"chatroom": attr("__chat", "chatroom"), "sender": attr("__chat", "senderCallsign"),
             "to": attr("remarks", "to"), "text": _unescape(m.group(1)) if m else ""}

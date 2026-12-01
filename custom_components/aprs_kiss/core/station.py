@@ -334,7 +334,7 @@ class Station:
                 await asyncio.sleep(MIN_TX_GAP - (now - self._tx_times[-1]))
             # dest: Mic-E carries the position in the destination address; else our software's TOCALL
             frame = Frame(Address.parse(dest or aprs.TOCALL), self.me, list(self._path),
-                          info.encode("latin-1", "replace"))
+                          info.encode("utf-8", "replace"))
             await self._send_frame(frame.encode())
             if self.on_own_sent:
                 self.on_own_sent(info)

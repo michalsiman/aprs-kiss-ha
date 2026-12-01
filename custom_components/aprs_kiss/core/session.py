@@ -250,6 +250,10 @@ class Session:
         self._pump()
 
     def _acknowledge(self, nr: int, retransmit: bool) -> None:
+        outstanding = (self.vs - self.va) % 8
+        acked = (nr - self.va) % 8
+        if acked > outstanding:
+            return
         # Frames va … nr-1 are acknowledged.
         while self.va != nr and self.va in self._unacked:
             self.acked_bytes += len(self._unacked.pop(self.va))
@@ -272,6 +276,8 @@ class Session:
             if not self._reject_sent:
                 self._reject_sent = True
                 self._send(S_REJ | (self.vr << 5) | (PF if frame.poll_final else 0), command=False)
+            elif frame.poll_final:
+                self._send(S_RR | (self.vr << 5) | PF, command=False)
             return
         self._reject_sent = False
         self.vr = (self.vr + 1) % 8

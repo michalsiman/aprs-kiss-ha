@@ -18,11 +18,12 @@ Written from the plugin's description of its format, for talking to it; no code 
 
 from __future__ import annotations
 
-import gzip
+import math
 import re
 import struct
 import time
 import xml.etree.ElementTree as ET
+import zlib
 from dataclasses import dataclass
 
 DESTINATION = "OPENRL"
@@ -31,6 +32,7 @@ COT, CHAT, GPS, PING, ACK, COT_FRAGMENT, NET_SLOT, COT_ACK = range(1, 9)
 DELIVERED, READ = 1, 2
 ALL = "ALL"
 FRAGMENT_SECONDS = 30.0  # an unfinished CoT in fragments is dropped after this
+MAX_COT_BYTES = 64 * 1024  # cap decompressed CoT XML payload
 
 
 def wire_callsign(name: str) -> str:
@@ -154,7 +156,10 @@ class Reassembler:
         fid, seq, total = struct.unpack(">HBB", value[:4])
         if not total or seq >= total:
             return None
-        started, _n, parts = self._parts.setdefault(fid, (now, total, {}))
+        started, expected, parts = self._parts.setdefault(fid, (now, total, {}))
+        if expected != total:
+            self._parts.pop(fid, None)
+            return None
         parts[seq] = value[4:]
         if len(parts) < total:
             return None
@@ -165,8 +170,12 @@ class Reassembler:
 def read_cot(compressed: bytes) -> dict | None:
     """A gzipped CoT event: its uid, type, callsign, place, team; a GeoChat's text, room and sender."""
     try:
-        root = ET.fromstring(gzip.decompress(compressed).decode("utf-8", "replace"))
-    except (OSError, EOFError, ET.ParseError, ValueError):
+        decomp = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        raw = decomp.decompress(compressed, MAX_COT_BYTES + 1)
+        if not decomp.eof or len(raw) > MAX_COT_BYTES or decomp.unconsumed_tail:
+            return None
+        root = ET.fromstring(raw.decode("utf-8", "replace"))
+    except (OSError, EOFError, zlib.error, ET.ParseError, ValueError):
         return None
     if root.tag != "event":
         return None
@@ -174,9 +183,11 @@ def read_cot(compressed: bytes) -> dict | None:
     point = root.find("point")
     if point is not None:
         try:
-            out["lat"], out["lon"] = float(point.get("lat", "0")), float(point.get("lon", "0"))
+            lat, lon = float(point.get("lat", "0")), float(point.get("lon", "0"))
+            if math.isfinite(lat) and math.isfinite(lon):
+                out["lat"], out["lon"] = lat, lon
             hae = float(point.get("hae", "9999999"))
-            out["hae"] = None if hae >= 9999999 else hae
+            out["hae"] = None if (not math.isfinite(hae) or hae >= 9999999) else hae
         except ValueError:
             pass
     detail = root.find("detail")
@@ -190,7 +201,9 @@ def read_cot(compressed: bytes) -> dict | None:
         track = detail.find("track")
         if track is not None:
             try:
-                out["speed"], out["course"] = float(track.get("speed", "0")), float(track.get("course", "0"))
+                speed, course = float(track.get("speed", "0")), float(track.get("course", "0"))
+                if math.isfinite(speed) and math.isfinite(course):
+                    out["speed"], out["course"] = speed, course
             except ValueError:
                 pass
         chat = detail.find("__chat")

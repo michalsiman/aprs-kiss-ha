@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.10.3] - 2026-12-01
+
+- Core synced with the app's 1.17.3 beta: own packets and RF-to-IS gating in UTF-8 (non-Latin letters no longer
+  become "?"); AX.25 link recovery; safer offline maps, routes and TAK decoding.
+
 ## [0.10.2] - 2026-12-01
 
 - Core synced with the app's 1.17.2 beta: KISS writes no longer interleave and a TNC or APRS-IS that fails right

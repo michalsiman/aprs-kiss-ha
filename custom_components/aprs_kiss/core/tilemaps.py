@@ -107,23 +107,33 @@ def _check_format(fmt: str | None, sample: bytes | None) -> str:
     raise MapError("unknown", f"tile format {fmt!r}")
 
 
+def _sqlite_ro(path: Path) -> sqlite3.Connection:
+    return sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, check_same_thread=False)
+
+
 class MBTiles(TileSource):
     def __init__(self, path: Path) -> None:
         super().__init__(path)
-        self.db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, check_same_thread=False)
+        self.db = _sqlite_ro(path)
         try:
-            meta = dict(self.db.execute("SELECT name, value FROM metadata").fetchall())
-        except sqlite3.Error:
-            meta = {}
-        row = self.db.execute("SELECT tile_data FROM tiles LIMIT 1").fetchone()
-        if row is None:
-            raise MapError("empty")
-        self.fmt = _check_format(meta.get("format"), bytes(row[0]))
-        self.name = meta.get("name") or path.stem
-        self.attribution = re.sub(r"<[^>]+>", "", meta.get("attribution") or "")
-        lo, hi = self.db.execute("SELECT MIN(zoom_level), MAX(zoom_level) FROM tiles").fetchone()
-        self.min_zoom, self.max_zoom = int(lo), int(hi)
-        self.bounds = _bounds(meta.get("bounds"))
+            try:
+                meta = dict(self.db.execute("SELECT name, value FROM metadata").fetchall())
+            except sqlite3.Error:
+                meta = {}
+            row = self.db.execute("SELECT tile_data FROM tiles WHERE tile_data IS NOT NULL LIMIT 1").fetchone()
+            if row is None:
+                raise MapError("empty")
+            self.fmt = _check_format(meta.get("format"), bytes(row[0]))
+            self.name = meta.get("name") or path.stem
+            self.attribution = re.sub(r"<[^>]+>", "", meta.get("attribution") or "")
+            lo, hi = self.db.execute("SELECT MIN(zoom_level), MAX(zoom_level) FROM tiles").fetchone()
+            if lo is None or hi is None:
+                raise MapError("empty")
+            self.min_zoom, self.max_zoom = int(lo), int(hi)
+            self.bounds = _bounds(meta.get("bounds"))
+        except BaseException:
+            self.db.close()
+            raise
 
     def tile(self, z: int, x: int, y: int) -> bytes | None:
         with self._lock:  # MBTiles rows count from the bottom (TMS)
@@ -141,22 +151,28 @@ class SQLiteDB(TileSource):
 
     def __init__(self, path: Path) -> None:
         super().__init__(path)
-        self.db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, check_same_thread=False)
-        self.inverted, self.flip_y = True, False
-        with contextlib.suppress(sqlite3.Error):
-            cur = self.db.execute("SELECT * FROM info LIMIT 1")
-            names = [d[0].lower() for d in cur.description]
-            info = dict(zip(names, cur.fetchone() or ()))
-            if "tilenumbering" in info:
-                self.inverted = str(info["tilenumbering"] or "").lower() in ("bigplanet", "")
-            self.flip_y = str(info.get("inverted_y") or "0") not in ("0", "", "false")
-        row = self.db.execute("SELECT image FROM tiles LIMIT 1").fetchone()
-        if row is None:
-            raise MapError("empty")
-        self.fmt = _check_format(None, bytes(row[0]))
-        self.name = path.stem
-        lo, hi = self.db.execute("SELECT MIN(z), MAX(z) FROM tiles").fetchone()
-        self.min_zoom, self.max_zoom = sorted((self._zoom(int(lo)), self._zoom(int(hi))))
+        self.db = _sqlite_ro(path)
+        try:
+            self.inverted, self.flip_y = True, False
+            with contextlib.suppress(sqlite3.Error):
+                cur = self.db.execute("SELECT * FROM info LIMIT 1")
+                names = [d[0].lower() for d in cur.description]
+                info = dict(zip(names, cur.fetchone() or ()))
+                if "tilenumbering" in info:
+                    self.inverted = str(info["tilenumbering"] or "").lower() in ("bigplanet", "")
+                self.flip_y = str(info.get("inverted_y") or "0") not in ("0", "", "false")
+            row = self.db.execute("SELECT image FROM tiles WHERE image IS NOT NULL LIMIT 1").fetchone()
+            if row is None:
+                raise MapError("empty")
+            self.fmt = _check_format(None, bytes(row[0]))
+            self.name = path.stem
+            lo, hi = self.db.execute("SELECT MIN(z), MAX(z) FROM tiles").fetchone()
+            if lo is None or hi is None:
+                raise MapError("empty")
+            self.min_zoom, self.max_zoom = sorted((self._zoom(int(lo)), self._zoom(int(hi))))
+        except BaseException:
+            self.db.close()
+            raise
 
     def _zoom(self, stored: int) -> int:
         return 17 - stored if self.inverted else stored
@@ -225,25 +241,29 @@ class PMTiles(TileSource):
     def __init__(self, path: Path) -> None:
         super().__init__(path)
         self.file = open(path, "rb")  # noqa: SIM115 - kept open while the map is used
-        head = self.file.read(127)
-        if len(head) < 127 or head[:7] != b"PMTiles" or head[7] != 3:
-            raise MapError("unknown", "not PMTiles version 3")
-        (self.root_off, self.root_len, meta_off, meta_len, self.leaf_off, _leaf_len, self.data_off,
-         _data_len) = struct.unpack_from("<8Q", head, 8)
-        self.internal, self.tile_comp, kind = head[97], head[98], head[99]
-        if kind not in (2, 3, 4):
-            raise MapError("vector" if kind == 1 else "unknown", f"tile type {kind}")
-        self.fmt = self.TYPES[kind]
-        self.min_zoom, self.max_zoom = head[100], head[101]
-        w, s, e, n = (v / 1e7 for v in struct.unpack_from("<4i", head, 102))
-        self.bounds = _bounds(f"{w},{s},{e},{n}")
-        self.name = path.stem
-        with contextlib.suppress(Exception):
-            import json
-            meta = json.loads(self._read(meta_off, meta_len, self.internal) or b"{}")
-            self.name = meta.get("name") or self.name
-            self.attribution = re.sub(r"<[^>]+>", "", meta.get("attribution") or "")
-        self._dirs: dict[tuple[int, int], list] = {}
+        try:
+            head = self.file.read(127)
+            if len(head) < 127 or head[:7] != b"PMTiles" or head[7] != 3:
+                raise MapError("unknown", "not PMTiles version 3")
+            (self.root_off, self.root_len, meta_off, meta_len, self.leaf_off, _leaf_len, self.data_off,
+             _data_len) = struct.unpack_from("<8Q", head, 8)
+            self.internal, self.tile_comp, kind = head[97], head[98], head[99]
+            if kind not in (2, 3, 4):
+                raise MapError("vector" if kind == 1 else "unknown", f"tile type {kind}")
+            self.fmt = self.TYPES[kind]
+            self.min_zoom, self.max_zoom = head[100], head[101]
+            w, s, e, n = (v / 1e7 for v in struct.unpack_from("<4i", head, 102))
+            self.bounds = _bounds(f"{w},{s},{e},{n}")
+            self.name = path.stem
+            with contextlib.suppress(Exception):
+                import json
+                meta = json.loads(self._read(meta_off, meta_len, self.internal) or b"{}")
+                self.name = meta.get("name") or self.name
+                self.attribution = re.sub(r"<[^>]+>", "", meta.get("attribution") or "")
+            self._dirs: dict[tuple[int, int], list] = {}
+        except BaseException:
+            self.file.close()
+            raise
 
     def _read(self, offset: int, length: int, compression: int = 1) -> bytes:
         with self._lock:
@@ -257,11 +277,16 @@ class PMTiles(TileSource):
 
     def _dir(self, offset: int, length: int) -> list:
         key = (offset, length)
-        if key not in self._dirs:
+        with self._lock:
+            cached = self._dirs.get(key)
+        if cached is not None:
+            return cached
+        entries = _directory(self._read(offset, length, self.internal))
+        with self._lock:
             if len(self._dirs) > 64:
                 self._dirs.clear()
-            self._dirs[key] = _directory(self._read(offset, length, self.internal))
-        return self._dirs[key]
+            self._dirs[key] = entries
+            return entries
 
     def tile(self, z: int, x: int, y: int) -> bytes | None:
         tid = zxy_to_tileid(z, x, y)
@@ -323,11 +348,15 @@ class ZipTiles(TileSource):
     def __init__(self, path: Path) -> None:
         super().__init__(path)
         self.zip = zipfile.ZipFile(path)
-        self.index, self.fmt = _tile_index(self.zip.namelist())
-        zooms = [z for z, _, _ in self.index]
-        self.min_zoom, self.max_zoom = min(zooms), max(zooms)
-        self.bounds = _bounds_of(self.index)
-        self.name = path.stem
+        try:
+            self.index, self.fmt = _tile_index(self.zip.namelist())
+            zooms = [z for z, _, _ in self.index]
+            self.min_zoom, self.max_zoom = min(zooms), max(zooms)
+            self.bounds = _bounds_of(self.index)
+            self.name = path.stem
+        except BaseException:
+            self.zip.close()
+            raise
 
     def tile(self, z: int, x: int, y: int) -> bytes | None:
         name = self.index.get((z, x, y))
@@ -365,7 +394,7 @@ def open_source(path: str | Path) -> TileSource:
         if head.startswith(b"PMTiles"):
             return PMTiles(path)
         if head.startswith(b"SQLite format 3"):
-            db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+            db = _sqlite_ro(path)
             try:
                 tables = {r[0].lower() for r in db.execute("SELECT name FROM sqlite_master")}
                 cols = {r[1].lower() for r in db.execute("PRAGMA table_info(tiles)")}
@@ -512,13 +541,17 @@ def remove_map(path: str | Path, maps_dir: Path) -> None:
     """Forget a map; delete it only when it lives in the app's own maps folder."""
     path = Path(path)
     with contextlib.suppress(ValueError, OSError):
-        path.resolve().relative_to(maps_dir.resolve())
-        if path.is_dir():
-            shutil.rmtree(path, ignore_errors=True)
+        resolved = path.resolve()
+        root = maps_dir.resolve()
+        if resolved == root:
+            return
+        resolved.relative_to(root)
+        if resolved.is_dir():
+            shutil.rmtree(resolved, ignore_errors=True)
         else:
-            path.unlink(missing_ok=True)
-        parent = path.parent
-        while parent.resolve() != maps_dir.resolve() and not any(parent.iterdir()):
+            resolved.unlink(missing_ok=True)
+        parent = resolved.parent
+        while parent != root and not any(parent.iterdir()):
             parent.rmdir()
             parent = parent.parent
 
@@ -531,6 +564,7 @@ class TileServer:
 
     def __init__(self) -> None:
         self.sources: dict[str, TileSource] = {}
+        self._lock = threading.Lock()
         self._server: ThreadingHTTPServer | None = None
         self._generation = 0
 
@@ -542,17 +576,20 @@ class TileServer:
 
     def _start(self) -> None:
         sources = self.sources
+        lock = self._lock
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self) -> None:  # noqa: N802
                 parts = self.path.split("?")[0].strip("/").split("/")
                 data, fmt = None, "png"
-                if len(parts) == 4 and parts[0] in sources:
-                    source = sources[parts[0]]
+                with lock:
+                    source = sources.get(parts[0]) if len(parts) == 4 else None
+                if source is not None:
                     with contextlib.suppress(ValueError, OSError, sqlite3.Error, KeyError, zlib.error,
-                                             MapError, struct.error, IndexError):
+                                             zipfile.BadZipFile, EOFError, MapError, struct.error, IndexError):
                         z, x, y = int(parts[1]), int(parts[2]), int(parts[3].split(".")[0])
-                        data, fmt = source.tile(z, x, y), source.fmt
+                        if 0 <= z <= 24 and x >= 0 and y >= 0:
+                            data, fmt = source.tile(z, x, y), source.fmt
                 if data is None:
                     self.send_response(404)
                     self.send_header("Content-Length", "0")
@@ -581,21 +618,27 @@ class TileServer:
 
     def set_maps(self, paths: list[str]) -> tuple[list[tuple[str, TileSource]], list[tuple[str, MapError]]]:
         """Open these maps (closing the old ones); ([(url, source)], [(path, error)])."""
-        for source in self.sources.values():
+        with self._lock:
+            old = list(self.sources.values())
+            self.sources.clear()
+            self._generation += 1
+            generation = self._generation
+        for source in old:
             with contextlib.suppress(Exception):
                 source.close()
-        self.sources.clear()
-        self._generation += 1
         opened, failed = [], []
+        new_sources: dict[str, TileSource] = {}
         for i, path in enumerate(paths):
             try:
                 source = open_source(path)
             except MapError as err:
                 failed.append((path, err))
                 continue
-            key = f"m{self._generation}x{i}"
-            self.sources[key] = source
+            key = f"m{generation}x{i}"
+            new_sources[key] = source
             opened.append((f"http://127.0.0.1:{self.port}/{key}/{{z}}/{{x}}/{{y}}", source))
+        with self._lock:
+            self.sources.update(new_sources)
         return opened, failed
 
     def close(self) -> None:
@@ -603,7 +646,9 @@ class TileServer:
             self._server.shutdown()
             self._server.server_close()
             self._server = None
-        for source in self.sources.values():
+        with self._lock:
+            old = list(self.sources.values())
+            self.sources.clear()
+        for source in old:
             with contextlib.suppress(Exception):
                 source.close()
-        self.sources.clear()

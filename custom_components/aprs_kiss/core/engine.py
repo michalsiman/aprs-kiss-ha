@@ -943,7 +943,7 @@ class Engine:
         if self.igate_rx and self.aprsis and self.aprsis.verified:
             src, _, rest = packet["raw"].partition(">")
             dst = rest.split(",", 1)[0].split(":", 1)[0]
-            info = rest.split(":", 1)[1].encode("latin-1", "replace") if ":" in rest else b""
+            info = rest.split(":", 1)[1].encode("utf-8", "replace") if ":" in rest else b""
             line = gate_to_is(src, dst, list(packet.get("path", [])), info, str(self.me))
             if line:
                 self._spawn(self._gate_up(line))

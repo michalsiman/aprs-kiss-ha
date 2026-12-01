@@ -13,6 +13,7 @@ import json
 import re
 import uuid
 import zipfile
+import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
 from xml.etree import ElementTree as ET  # noqa: N817
@@ -21,6 +22,7 @@ from .tracker import distance_m
 
 COLORS = ("#7B1FA2", "#1565C0", "#E65100", "#2E7D32", "#C2185B", "#00838F", "#5D4037", "#283593")
 MAX_DRAWN = 2500  # points of one line drawn on the map at most (the whole line is kept for following)
+MAX_KMZ_BYTES = 20 * 1024 * 1024  # cap decompressed KML inside a KMZ archive
 
 
 class RouteError(ValueError):
@@ -155,8 +157,12 @@ def parse(data: bytes, filename: str = "") -> Route:
                 names = [n for n in z.namelist() if n.lower().endswith(".kml")]
                 if not names:
                     raise RouteError("no KML in the KMZ")
-                data = z.read("doc.kml" if "doc.kml" in names else names[0])
-        except zipfile.BadZipFile as err:
+                target = next((n for n in names if n.lower() == "doc.kml"), names[0])
+                with z.open(target) as f:
+                    data = f.read(MAX_KMZ_BYTES + 1)
+                if len(data) > MAX_KMZ_BYTES:
+                    raise RouteError("the KMZ is too big")
+        except (zipfile.BadZipFile, EOFError, zlib.error) as err:
             raise RouteError("a broken KMZ") from err
     try:
         root = ET.fromstring(data)
@@ -206,7 +212,20 @@ class Library:
             self.items = [i for i in json.loads((self.folder / "index.json").read_text()) if isinstance(i, dict)]
         except (OSError, ValueError):
             self.items = []
-        self.items = [i for i in self.items if (self.folder / i.get("file", "")).is_file()]
+        self.items = [i for i in self.items
+                      if (path := self._file_path(i.get("file", ""))) is not None and path.is_file()]
+
+    def _file_path(self, name: object) -> Path | None:
+        if not isinstance(name, str) or not name:
+            return None
+        root = self.folder.resolve()
+        try:
+            path = (root / name).resolve()
+        except OSError:
+            return None
+        if path == root or not path.is_relative_to(root):
+            return None
+        return path
 
     def _save(self) -> None:
         self.folder.mkdir(parents=True, exist_ok=True)
@@ -236,8 +255,11 @@ class Library:
             item = self.get(rid)
             if not item:
                 return None
+            path = self._file_path(item.get("file", ""))
+            if path is None:
+                return None
             try:
-                self._cache[rid] = parse((self.folder / item["file"]).read_bytes(), item["name"])
+                self._cache[rid] = parse(path.read_bytes(), item["name"])
             except (OSError, RouteError):
                 return None
         return self._cache[rid]
@@ -254,10 +276,12 @@ class Library:
             return
         self.items.remove(item)
         self._cache.pop(rid, None)
-        try:
-            (self.folder / item["file"]).unlink()
-        except OSError:
-            pass
+        path = self._file_path(item.get("file", ""))
+        if path is not None:
+            try:
+                path.unlink()
+            except OSError:
+                pass
         self._save()
 
     def shown(self) -> list[tuple[dict, Route]]:

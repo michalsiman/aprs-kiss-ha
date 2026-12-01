@@ -12,6 +12,8 @@ import contextlib
 import logging
 from collections.abc import Callable
 
+from .ax25 import info_text
+
 _LOGGER = logging.getLogger(__name__)
 
 DEFAULT_SERVER = "euro.aprs2.net"
@@ -86,10 +88,7 @@ def gate_to_is(source: str, destination: str, path: list[str], info: bytes, igat
         inner = info[1:].split(b":", 1)[0].upper()
         if b"TCPIP" in inner or b"TCPXX" in inner:
             return None  # third-party traffic that came from the internet
-    try:
-        text = info.decode("latin-1")
-    except UnicodeDecodeError:
-        return None
+    text = info_text(info)
     if "\r" in text or "\n" in text:
         text = text.split("\r")[0].split("\n")[0]
     via = "".join(f",{p}" for p in path)
@@ -216,7 +215,7 @@ class AprsIsClient:
     async def send(self, line: str) -> bool:
         if self._writer is None or not self.verified:
             return False
-        self._writer.write((line + "\r\n").encode("latin-1", "replace"))
+        self._writer.write((line + "\r\n").encode("utf-8", "replace"))
         await self._writer.drain()
         self.lines_out += 1
         return True
