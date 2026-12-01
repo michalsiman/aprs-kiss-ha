@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.10.5] - 2026-12-01
+
+- Panel no longer freezes on the bulletins or APRSOTA tab when Home Assistant cannot mark them read (it kept
+  redrawing the tab and asking again).
+- The Thursday tab is called APRSThursday in every language: that is its name.
+
 ## [0.10.4] - 2026-12-01
 
 - Core synced with the app's 1.17.4 beta: answers APRS queries (?APRS?, ?IGATE?, ?APRSP, ?APRSS, ?APRSD, ?APRST,
