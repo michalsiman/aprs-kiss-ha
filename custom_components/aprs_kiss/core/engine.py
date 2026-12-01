@@ -768,8 +768,9 @@ class Engine:
         await self.save_heard()
 
     async def reconfigure(self, config: Config) -> None:
-        """Apply new settings: stop, rebuild, start again. History and the Transmit switch stay."""
-        tx = self.station.tx_enabled and config.callsign == self.config.callsign
+        """Apply new settings: stop, rebuild, start again. History and the Transmit switch stay, also when the
+        callsign changes (another profile, another SSID): on stays on, off stays off."""
+        tx = self.station.tx_enabled and config.configured
         heard = self.station.heard
         await self.stop()
         self.config = config
