@@ -177,7 +177,7 @@ Object.assign(TEXTS.cs, {
 
 // APRS On The Air (aprsota.org): the same texts as in the app.
 Object.assign(TEXTS.en, {
-  ota: 'APRS OTA', otaIdle: 'Not on an op', otaHosting: 'On the air · {t} left', otaChasing: 'Chasing {call} · waiting for the QSL',
+  ota: 'APRSOTA', otaIdle: 'Not on an op', otaHosting: 'On the air · {t} left', otaChasing: 'Chasing {call} · waiting for the QSL',
   otaBeacon: 'The bot waits for your position report – it goes out by itself', otaHost: 'Host an op', otaHostGo: 'Go on the air',
   otaHostHint: 'What the op is (optional): hill, rig, antenna…',
   otaHostNote: 'Hosting works by radio only: the command and your position go over RF (rule 3). Transmit must be on and your position known (GPS or typed in). The op runs 60 minutes, each QSO adds time, at most 2 hours.',
@@ -196,7 +196,7 @@ Object.assign(TEXTS.en, {
   otaNote: { ota_beacon_sent: 'Position report sent', ota_beacon_failed: 'Position report not sent (transmit off or no connection)', ota_no_position: 'No position known: set it in Settings or wait for the GPS' },
 });
 Object.assign(TEXTS.cs, {
-  ota: 'APRS OTA', otaIdle: 'Nejsi v žádné operaci', otaHosting: 'Vysíláš · zbývá {t}', otaChasing: 'Voláš {call} · čekáš na QSL',
+  ota: 'APRSOTA', otaIdle: 'Nejsi v žádné operaci', otaHosting: 'Vysíláš · zbývá {t}', otaChasing: 'Voláš {call} · čekáš na QSL',
   otaBeacon: 'Bot čeká na tvou polohu – pošle se sama', otaHost: 'Vysílat operaci', otaHostGo: 'Zahájit operaci',
   otaHostHint: 'Popis operace (nepovinné): kopec, rádio, anténa…',
   otaHostNote: 'Operace jde vést jen přes rádio: příkaz i poloha jdou rádiem (pravidlo č. 3). Musí být zapnuté vysílání a známá poloha (GPS nebo zadaná). Operace trvá 60 minut, každé spojení přidá čas, nejvýš 2 hodiny.',
@@ -245,7 +245,7 @@ class AprsKissPanel extends HTMLElement {
   constructor() {
     super();
     this.attachShadow({ mode: 'open' });
-    this._tab = localStorage.getItem('aprs-kiss-tab') || 'terminal';
+    this._tab = localStorage.getItem('aprs-kiss-tab') || 'aprs';
     this._state = null;
     this._remote = localStorage.getItem('aprs-kiss-remote') || '';
     this._path = localStorage.getItem('aprs-kiss-path') || '';
@@ -505,6 +505,8 @@ class AprsKissPanel extends HTMLElement {
         nav button { background: none; border: none; padding: 8px 14px; font: inherit; color: var(--secondary-text-color); cursor: pointer; border-bottom: 2px solid transparent; }
         nav button.gear { margin-left: auto; display: inline-flex; align-items: center; padding: 6px 12px; }
         nav button.active { color: var(--primary-color); border-bottom-color: var(--primary-color); }
+        nav .group { align-self: center; padding: 0 2px 0 6px; font-size: 10px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--secondary-text-color); opacity: .7; flex-shrink: 0; }
+        nav .sep { align-self: stretch; width: 1px; margin: 6px 6px 8px 10px; background: var(--divider-color); flex-shrink: 0; }
         main { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px; }
         .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
         input, select { font: inherit; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--divider-color); background: var(--card-background-color); color: var(--primary-text-color); }
@@ -625,11 +627,19 @@ class AprsKissPanel extends HTMLElement {
     const nav = this.shadowRoot.querySelector('nav');
     const mode = this._extra?.mode || '';
     // BBS SERVER or TAK on: only that, the monitor and the settings
-    const tabs = mode ? [mode, 'monitor', 'settings'] : ['chat', 'terminal', 'monitor', 'aprs', 'bulletins', 'ota', 'thursday', 'settings'];
+    // APRS first, then packet radio (connections, unproto, the raw traffic), each under its own caption
+    const PACKET = ['chat', 'terminal', 'monitor'];
+    const tabs = mode ? [mode, 'monitor', 'settings'] : ['aprs', 'ota', 'thursday', 'bulletins', ...PACKET, 'settings'];
     if (!tabs.includes(this._tab)) this._tab = tabs[0];
-    nav.innerHTML = tabs.map((k) => k === 'settings'
+    const group = (k, i) => {
+      if (mode) return '';
+      if (i === 0) return `<span class="group">APRS</span>`;
+      if (k === PACKET[0]) return `<span class="sep" aria-hidden="true"></span><span class="group">Packet</span>`;
+      return '';
+    };
+    nav.innerHTML = tabs.map((k, i) => group(k, i) + (k === 'settings'
       ? `<button data-tab="${k}" class="gear ${this._tab === k ? 'active' : ''}" title="${t[k]}" aria-label="${t[k]}"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="${COG}"/></svg></button>`
-      : `<button data-tab="${k}" class="${this._tab === k ? 'active' : ''}">${this._navLabel(k)}</button>`).join('');
+      : `<button data-tab="${k}" class="${this._tab === k ? 'active' : ''}">${this._navLabel(k)}</button>`)).join('');
     nav.querySelectorAll('button').forEach((b) => b.addEventListener('click', () => {
       this._tab = b.dataset.tab;
       localStorage.setItem('aprs-kiss-tab', this._tab);
