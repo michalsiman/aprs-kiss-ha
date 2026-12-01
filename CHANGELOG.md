@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.11.0] - 2026-12-01
+
+Everything from 0.10.1 – 0.10.6, core synced with the app's 1.18.0:
+
+- Tabs in two groups: APRS first (APRS, APRSOTA, APRSThursday, bulletins), then packet radio (chat, terminal,
+  monitor); the panel opens on APRS.
+- The APRS map is drawn on the first visit (it could stay empty, without the base map).
+- The panel loads its map files with its own version, so a proxy or browser cache cannot break it after an update.
+- The bulletins and APRSOTA tabs no longer freeze the panel.
+- Answers APRS queries (?APRS?, ?IGATE?, ?APRSP, ?APRSS, ?APRSD, ?APRST), at most once in 5 minutes per station.
+- Non-Latin letters go out as UTF-8; sturdier AX.25, maps, routes and TAK; APRSOTA "@CALL QSL" and chase fixes.
+
 ## [0.10.6] - 2026-12-01
 
 - The APRS map is drawn on the first visit again (it stayed empty, without even the base map). With nothing heard
