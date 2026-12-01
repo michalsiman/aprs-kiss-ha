@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.10.4] - 2026-12-01
+
+- Core synced with the app's 1.17.4 beta: answers APRS queries (?APRS?, ?IGATE?, ?APRSP, ?APRSS, ?APRSD, ?APRST,
+  at most once in 5 minutes per station); keeps a day of each station's weather and telemetry; APRSOTA
+  "waiting for QSL" ends with the activation.
+
 ## [0.10.3] - 2026-12-01
 
 - Core synced with the app's 1.17.3 beta: own packets and RF-to-IS gating in UTF-8 (non-Latin letters no longer

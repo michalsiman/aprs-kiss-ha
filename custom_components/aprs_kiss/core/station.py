@@ -17,7 +17,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import aprs, deviceid
+from . import aprs, deviceid, history
 from .ax25 import Address, Frame
 
 _LOGGER = logging.getLogger(__name__)
@@ -99,6 +99,8 @@ class Station:
         # who hears us (set by the engine): one of ours went out by radio; one of ours came back from the air
         self.on_own_sent: Callable[[str], None] | None = None
         self.on_own_heard: Callable[[str, list[str]], None] | None = None
+        # a station's packet noted (set by the engine): (its entry, "rf"/"is", when it was heard before or None)
+        self.on_heard: Callable[[dict[str, Any], str, float | None], None] | None = None
         self.heard: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self.outgoing: OrderedDict[str, OutgoingMessage] = OrderedDict()
         self.last_packet: dict[str, Any] | None = None
@@ -194,12 +196,16 @@ class Station:
                 self.heard.pop(call, None)
                 return
         entry = self.heard.pop(call, None) or {"call": call, "count": 0, "first_heard": now}
+        heard_before = entry.get("last_heard")
         if owner:
             entry["object_of"] = owner
         entry["count"] += 1
         previous = max(entry.get("last_is") or 0, entry.get("last_rf") or 0)
         entry["last_heard"] = now
         entry[f"last_{via}"] = now
+        if not packet.get("garbled"):
+            # before the copies are skipped: telemetry names, units and values come several in a minute
+            self._note_telemetry(entry, packet, now)
         if packet.get("garbled") or (via == "is" and previous and now - previous < IS_COPIES_SECONDS):
             # A packet received with bit errors, or another copy of the same packet that a
             # different iGate sent a few seconds later (often with its own additions, such
@@ -242,9 +248,31 @@ class Station:
             entry["weather_at"] = now  # the weather report itself: a station may also send other packets
             entry.pop("speed", None)
             entry.pop("course", None)
+            history.note_weather(entry, weather, now)
         self.heard[call] = entry
         while len(self.heard) > MAX_HEARD:
             self.heard.popitem(last=False)
+        if self.on_heard:
+            try:
+                self.on_heard(entry, via, heard_before)
+            except Exception:  # noqa: BLE001 - an alert must not stop the receiving
+                _LOGGER.exception("Station heard")
+
+    def _note_telemetry(self, entry: dict[str, Any], packet: dict[str, Any], now: float) -> None:
+        """Telemetry for the graphs: a "T#" report, base-91 telemetry in a position's comment, or the channels'
+        names, units and equations (a message the station sends to itself, or to another station it speaks for)."""
+        if packet.get("format") == "telemetry-message":
+            target = (packet.get("addresse") or "").strip().upper()
+            history.note_definition(self.heard.get(target, entry) if target and target != entry["call"] else entry, packet)
+            return
+        tel = packet.get("telemetry")
+        if isinstance(tel, dict) and isinstance(tel.get("vals"), list):
+            history.note_telemetry(entry, tel["vals"], str(tel.get("bits") or ""), now)
+            return
+        if packet.get("format") == "unknown":
+            found = history.parse_t(packet.get("text") or "")
+            if found:
+                history.note_telemetry(entry, found[0], found[1], now)
 
     def heard_state(self, now: float | None = None) -> list[dict[str, Any]]:
         """The stations heard in the last HEARD_KEEP, oldest first, to be saved."""

@@ -230,6 +230,7 @@ class State:
     host_until: float = 0.0  # when our op goes off the air unless extended (our clock)
     host_started: float = 0.0
     chasing: str = ""  # the host we called and wait on for the QSL
+    chasing_since: float = 0.0  # when the bot said we chase it
     chasers: list[str] = field(default_factory=list)  # relayed to us, waiting on our QSL, longest first
     awaiting_beacon: str = ""  # "HOST" or "CHASE": the bot asked for our position report
     worked: dict[str, float] = field(default_factory=dict)  # hosts whose QSL we got (base call: when)
@@ -266,9 +267,22 @@ class State:
             return True
         return when >= self.op_since.get(key, 0.0)
 
+    def expire(self, now: float) -> bool:
+        """No more waiting for a QSL from an op that is over: its end went by (as last heard), or, its end not
+        known, two hours (the longest an op runs) after we called. True when it changed."""
+        if not self.chasing:
+            return False
+        end = self.op_end.get(base_call(self.chasing))
+        since = self.chasing_since or now
+        if (end is not None and since < end < now) or now - since > MAX_OP_MINUTES * 60:
+            self.chasing, self.chasing_since = "", 0.0
+            return True
+        return False
+
     def as_dict(self) -> dict:
         return {"hosting": self.hosting, "host_until": self.host_until, "host_started": self.host_started,
-                "chasing": self.chasing, "chasers": list(self.chasers), "worked": dict(self.worked),
+                "chasing": self.chasing, "chasing_since": self.chasing_since, "chasers": list(self.chasers),
+                "worked": dict(self.worked),
                 "op_end": dict(self.op_end), "op_since": dict(self.op_since)}
 
     @classmethod
@@ -281,6 +295,9 @@ class State:
         s.host_started = float(data.get("host_started") or 0) if s.hosting else 0.0
         s.chasers = [str(c) for c in data.get("chasers") or []] if s.hosting else []
         s.chasing = str(data.get("chasing") or "")
+        # saved by an older version without the time: counted from now, so it still goes in two hours
+        s.chasing_since = float(data.get("chasing_since") or 0) or (now if s.chasing else 0.0)
+        s.expire(now)
         worked = data.get("worked") if isinstance(data.get("worked"), dict) else {}
         # an op lasts two hours at most: older ones say nothing about the ops on the air now
         s.worked = {str(c): float(t) for c, t in worked.items()
@@ -312,7 +329,7 @@ def follow(state: State, text: str, now: float, me: str) -> str | None:
         state.hosting, state.host_until, state.chasers, state.awaiting_beacon = False, 0.0, [], ""
         return "off_air"
     if low.startswith("now chasing "):
-        state.chasing, state.awaiting_beacon = t.split()[2].upper(), ""
+        state.chasing, state.awaiting_beacon, state.chasing_since = t.split()[2].upper(), "", now
         return "chasing"
     if low.startswith(("no beacon", "beacons arrived", "beacons had")):
         state.awaiting_beacon = ""

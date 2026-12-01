@@ -14,13 +14,13 @@ from typing import Any
 
 from .aprsis import DEFAULT_PORT as DEFAULT_APRSIS_PORT
 from .aprsis import DEFAULT_SERVER as DEFAULT_APRSIS_HOST
-from . import aprs, mapfilter, profiles, roadalert
+from . import aprs, mapfilter, profiles, roadalert, watch
 from .ax25 import Address
 
 _LOGGER = logging.getLogger(__name__)
 
 APP_NAME = "aprs-kiss"
-VERSION = "1.17.3"
+VERSION = "1.17.4"
 # A beta (a pre-release on GitHub, tag vX.Y.Z-beta): betas take the next patch numbers (1.0.1, 1.0.2 …),
 # the next stable release a higher minor one (1.1.0), so updating always goes up.
 BETA = True
@@ -67,6 +67,11 @@ class Config:
     meet_alerts: bool = False  # …and about other moving stations ahead…
     road_alert_km: int = 5  # …this far
     tracked_callsigns: str = ""
+    # alerts about the tracked callsigns: heard after an hour of silence, within this many km, heard directly
+    watch_on_air: bool = False
+    watch_near_km: int = 0
+    watch_direct: bool = False
+    answer_queries: bool = True  # answer ?APRS?, ?APRSP and the like (by radio only while transmitting)
     accept_incoming: bool = False
     files_accept: bool = False  # Files: other stations may connect and send us a file (YAPP); each is asked about
     # APRS-IS
@@ -247,6 +252,8 @@ class Config:
         self.tracker_still_minutes = min(120, max(5, int(self.tracker_still_minutes or 60)))
         if self.road_alert_km not in roadalert.DISTANCES_KM:
             self.road_alert_km = 5
+        if self.watch_near_km not in watch.NEAR_KM:
+            self.watch_near_km = 0
         self.direwolf_port = int(self.direwolf_port or 8101)
         if not 0 < self.direwolf_port < 65536:
             raise ValueError("Port out of range")

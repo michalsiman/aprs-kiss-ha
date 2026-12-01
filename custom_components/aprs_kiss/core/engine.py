@@ -22,6 +22,7 @@ import asyncio
 import contextlib
 import logging
 import math
+import random
 import time
 from collections import deque
 from collections.abc import Callable
@@ -30,7 +31,7 @@ from typing import Any
 
 from . import aprs as aprs_build
 from . import direwolf
-from . import ota, thursday
+from . import ota, queries, thursday, watch
 from . import bulletins as bln
 from . import objects as objects_mod
 from . import objects_api
@@ -157,6 +158,9 @@ class Engine:
         self._yapp: dict[str, Any] = {}  # remote -> yapp.Sender or yapp.Receiver
         self._offers: dict[str, Callable[[bool], None]] = {}
         self.igate_stats = {"rf_to_is": 0, "is_to_rf": 0, "is_messages": 0}
+        self.watch = watch.Watch()  # alerts about the tracked callsigns
+        self.query_limiter = queries.Limiter()  # our answers to queries
+        self.queried: dict[str, float] = {}  # our own general queries: when last sent
         self.digi_dedupe = digipeater.Dedupe()
         self.digipeated = 0
         self.telemetry = telemetry.Counter()
@@ -253,6 +257,7 @@ class Engine:
         self.station.tx_enabled = tx_enabled
         self.station.on_own_sent = self.hearing.sent_packet
         self.station.on_own_heard = self._own_heard
+        self.station.on_heard = self._station_heard
         self._build_bbs()
         self._build_gps()
         self.vara = None
@@ -940,6 +945,10 @@ class Engine:
         self._telemetry_heard(packet)
         self._emit("packet", packet)
         self._bulletin_in(packet, "radio")
+        if packet.get("format") == "unknown" and self.config.answer_queries:
+            asked = queries.general(packet.get("text") or "")
+            if asked:
+                self._spawn(self._answer_general(packet.get("from", ""), *asked))
         if self.igate_rx and self.aprsis and self.aprsis.verified:
             src, _, rest = packet["raw"].partition(">")
             dst = rest.split(",", 1)[0].split(":", 1)[0]
@@ -1099,7 +1108,7 @@ class Engine:
         await self.station.send_position(lat, lon, comment, to_is=self.config.beacon_is)
 
     async def _send_own_position(self, lat: float, lon: float, comment: str | None = None,
-                                 to_is: bool | None = None) -> None:
+                                 to_is: bool | None = None, rf: bool = True) -> None:
         """Our position, as the settings say: plain, or Mic-E (shorter; with a status – EMERGENCY among them –
         speed, course and altitude packed in). EMERGENCY always goes as Mic-E: that is where it lives.
         `to_is` False: by radio only, whatever the settings say."""
@@ -1117,10 +1126,10 @@ class Engine:
                 course=fix.course if motion else None, speed_kmh=fix.speed_kmh if motion else None,
                 altitude_m=fix.altitude_m if fix and (conf.send_altitude or sos) else None, comment=text,
                 ambiguity=ambiguity)
-            await self.station.send_info(info, dest=dest, to_is=to_is)
+            await self.station.send_info(info, dest=dest, rf=rf, to_is=to_is)
             return
         kwargs = {"ambiguity": ambiguity} if ambiguity else {}
-        await self.station.send_position(lat, lon, self._position_comment(text), to_is=to_is, **kwargs)
+        await self.station.send_position(lat, lon, self._position_comment(text), rf=rf, to_is=to_is, **kwargs)
 
     async def set_radio_frequency(self, mhz: float | None) -> None:
         """Tune a radio with a built-in KISS TNC (VR-N76, UV-PRO, GA-5WB, firmware 0.7.11+) to `mhz`, or (None)
@@ -1137,9 +1146,94 @@ class Engine:
         self._not_in_bbs_mode()
         await self.station.send_status(text)
 
+    # ─── queries (APRS 1.01 ch. 15) and alerts about chosen stations ─────────
+
+    async def _answer_general(self, asker: str, query: str, footprint) -> None:
+        """?APRS? (our position) or ?IGATE? (when we are an iGate), heard by radio: answered by radio only, after
+        a random wait (all the stations around answer the same query), and not too often."""
+        if (query == "?WX?" or not self.station.tx_enabled or self.exclusive_mode
+                or not queries.inside(footprint, self.my_position())):
+            return
+        if query == "?IGATE?" and not (self.igate_rx and self.aprsis and self.aprsis.verified):
+            return
+        if not self.query_limiter.allow("*", query, time.time()):
+            return
+        await asyncio.sleep(random.uniform(5, 30))
+        try:
+            if query == "?IGATE?":
+                local = sum(1 for e in self.station.heard.values() if queries.heard_directly(e)
+                            and time.time() - (e.get("last_rf") or 0) <= queries.DIRECT_SECONDS)
+                await self.station.send_info(queries.igate(self.igate_stats["is_to_rf"], local), to_is=False)
+            else:
+                position = self.my_position()
+                if not position:
+                    return
+                await self._send_own_position(*position, to_is=False)
+        except (TransmitRefused, ConnectionError) as err:
+            _LOGGER.debug("Query %s not answered: %s", query, err)
+            return
+        self._emit("query", {"from": asker, "query": query})
+
+    async def _answer_directed(self, message: dict[str, Any], kind: str) -> None:
+        """A query sent to us as a message: answered the way it came (radio or internet), not too often."""
+        asker = message["from"]
+        internet = message.get("via") == "internet"
+        if self.exclusive_mode or (not internet and not self.station.tx_enabled):
+            return
+        if not self.query_limiter.allow(asker, kind, time.time()):
+            return
+        via = "internet" if internet else "radio"
+        try:
+            if kind == "position":
+                position = self.my_position()
+                if not position:
+                    return
+                await self._send_own_position(*position, rf=not internet, to_is=internet)
+            elif kind == "status":
+                await self.station.send_info(aprs_build.status(self.config.comment or f"aprs-kiss {VERSION}"),
+                                             rf=not internet, to_is=internet)
+            elif kind == "direct":
+                await self.station.send_message(asker, queries.directs(self.station.heard, time.time()),
+                                                want_ack=False, via=via)
+            else:  # trace: the route the query came by, as its header says ("N0CALL>APRS,DIGI*,WIDE2*")
+                head = (message.get("raw") or "").partition(":")[0]
+                route = head if ">" in head else queries.trace(asker, "APRS", list(message.get("path") or []))
+                await self.station.send_message(asker, route[:67], want_ack=False, via=via)
+        except (TransmitRefused, ConnectionError) as err:
+            _LOGGER.debug("Query from %s not answered: %s", asker, err)
+            return
+        self._emit("query", {"from": asker, "query": kind})
+
+    async def send_query(self, query: str) -> None:
+        """A general query of ours (?APRS?, ?IGATE?) by radio: every station around that knows it answers."""
+        self._not_in_bbs_mode()
+        if query not in queries.GENERAL:
+            raise ValueError("Unknown query")
+        now = time.time()
+        wait = queries.GENERAL_SECONDS - (now - self.queried.get(query, 0))
+        if wait > 0:
+            raise ValueError(f"Asked a moment ago; again in {int(wait // 60) + 1} min")
+        await self.station.send_info(query, to_is=False)
+        self.queried[query] = now
+
+    def _station_heard(self, entry: dict[str, Any], via: str, previous: float | None) -> None:
+        """A packet of a tracked callsign: an alert when it came on the air, came near or is heard directly."""
+        conf = self.config
+        if not (conf.watch_on_air or conf.watch_near_km or conf.watch_direct) or entry.get("object_of"):
+            return
+        if not watch.watched(entry["call"], watch.calls(conf.tracked_callsigns)):
+            return
+        for alert in self.watch.check(entry, via, previous, time.time(), self.my_position(),
+                                      on_air=conf.watch_on_air, near_km=conf.watch_near_km, direct=conf.watch_direct):
+            self._emit("station_alert", {"call": entry["call"], **alert})
+
     # ─── APRS messages ────────────────────────────────────────────────────
 
     def _on_message(self, message: dict[str, Any]) -> None:
+        kind = queries.directed(message.get("text", ""))
+        if kind and self.config.answer_queries:  # a question for the station, not for the operator
+            self._spawn(self._answer_directed(message, kind))
+            return
         if ota.is_bot(message["from"]):
             self._ota_in(message)
             return
