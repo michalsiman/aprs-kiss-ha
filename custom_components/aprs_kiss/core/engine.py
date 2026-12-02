@@ -295,6 +295,9 @@ class Engine:
     def _is_area(self) -> str:
         """APRS-IS filter: the stations within the chosen radius of where we are (the GPS fix or the
         position typed in). Without it the server sends nothing but our own traffic."""
+        if self.config.aprsis_filter:  # typed in whole (Settings › APRS-IS): sent as it is, never moved
+            self._is_center = None
+            return self.config.aprsis_filter
         radius = int(self.config.aprsis_radius_km or 0)
         here = self.my_position()
         self._is_center = None  # not yet known: the first fix sets the area (a stale one would block that)
@@ -313,7 +316,7 @@ class Engine:
 
     def _follow_is_area(self) -> None:
         """The GPS moved (or got its first fix): the APRS-IS area follows, past a tenth of its radius."""
-        if not self.aprsis:
+        if not self.aprsis or self.config.aprsis_filter:  # a filter typed in does not follow the GPS
             return
         here = self.my_position()
         if here is None:

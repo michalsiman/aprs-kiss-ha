@@ -21,7 +21,7 @@ from .ax25 import Address
 _LOGGER = logging.getLogger(__name__)
 
 APP_NAME = "aprs-kiss"
-VERSION = "1.19.3"
+VERSION = "1.19.4"
 # A beta (a pre-release on GitHub, tag vX.Y.Z-beta): betas take the next patch numbers (1.0.1, 1.0.2 …),
 # the next stable release a higher minor one (1.1.0), so updating always goes up.
 BETA = True
@@ -82,6 +82,8 @@ class Config:
     aprsis_port: int = DEFAULT_APRSIS_PORT
     aprsis_passcode: str = ""
     aprsis_radius_km: int = 50
+    aprsis_filter: str = ""  # a whole APRS-IS filter typed in (e.g. "m/100 t/n"): instead of the radius
+    aprsis_filters: str = ""  # the filter typed for each server: JSON {"host": "filter"}
     igate_rx: bool = False
     igate_tx: bool = False
     digi_mode: str = "off"  # APRS digipeater: "off", "fillin" (WIDE1-1) or "wide" (WIDEn-N up to digi_max_hops)
@@ -132,6 +134,7 @@ class Config:
     bulletin_km: int = 150  # the Bulletins screen: bulletins from stations this far (0 = all); heard by radio always
     winlink_password: str = ""  # Winlink (APRSLink, WLNK-1): only characters of it go on air, never the password
     stations_sort: str = "time"  # the Stations list: "time" (last heard first), "distance" (nearest first), "call"
+    map_spread: bool = True  # zoomed in (500 m): markers that would cover each other spread out, a grey line to the place
     map_count: bool = True  # under the map's buttons: how many stations are on the map
     map_weather: bool = True  # the map's corner shows the temperature from the weather stations around us
     map_radar: bool = False  # weather radar over the online map (NEXRAD in the US, LibreWXR elsewhere)
@@ -182,6 +185,7 @@ class Config:
     api_lan: bool = False  # also from other computers in the network (else this computer only)
     api_port: int = 8765
     api_key: str = ""  # Authorization: Bearer <key>
+    start_mode: str = "last"  # computers: what runs after the start (startmode.MODES); "last": as it was left
     tx_on_start: bool = False  # Transmit switched on by itself after every start (an unattended digipeater or iGate)
     object_via: str = ""  # how our APRS objects go (as message_via)
     bulletin_via: str = ""  # the same for our bulletins  # the same for APRS Thursday; "" = internet
@@ -213,6 +217,9 @@ class Config:
         if not 1 <= int(self.api_port or 0) <= 65535:
             self.api_port = 8765
         self.backup_keep = max(0, int(self.backup_keep or 0))
+        self.aprsis_filter = " ".join(str(self.aprsis_filter or "").split())[:512]  # one line, single spaces
+        if self.start_mode not in ("last", "tracker", "digi", "igate", "digigate", "bbs"):
+            self.start_mode = "last"
         self.backup_folder = str(self.backup_folder or "").strip()
         if self.callsign:
             self.callsign = str(Address.parse(self.callsign.strip()))
@@ -279,6 +286,29 @@ class Config:
     @property
     def map_paths(self) -> list[str]:
         return [line for line in self.map_files.splitlines() if line.strip()]
+
+    def is_filter_for(self, host: str) -> str:
+        """The APRS-IS filter typed for this server (each server remembers its own)."""
+        try:
+            items = json.loads(self.aprsis_filters) if self.aprsis_filters else {}
+        except ValueError:
+            items = {}
+        return str(items.get((host or "").strip().lower(), "")) if isinstance(items, dict) else ""
+
+    def keep_is_filter(self) -> None:
+        """The current filter remembered for the current server."""
+        try:
+            items = json.loads(self.aprsis_filters) if self.aprsis_filters else {}
+        except ValueError:
+            items = {}
+        if not isinstance(items, dict):
+            items = {}
+        host = (self.aprsis_host or "").strip().lower()
+        if self.aprsis_filter:
+            items[host] = self.aprsis_filter
+        else:
+            items.pop(host, None)
+        self.aprsis_filters = json.dumps(items, ensure_ascii=False) if items else ""
 
     def saved_bbs(self) -> list[dict[str, str]]:
         """The terminal's saved stations, each {"call", "path"}, in the order they were saved."""
@@ -371,8 +401,17 @@ def load_config(folder: Path | None = None) -> Config:
     return Config.from_dict(data) if isinstance(data, dict) else Config()
 
 
+# values a start mode from the command line switched for this run only: {key: (saved before, switched to)}.
+# They are saved as they were, unless changed again meanwhile.
+SESSION_ONLY: dict[str, tuple[Any, Any]] = {}
+
+
 def save_config(config: Config, folder: Path | None = None) -> None:
-    _write_json((folder or data_dir()) / "config.json", config.to_dict())
+    data = config.to_dict()
+    for key, (before, now) in SESSION_ONLY.items():
+        if data.get(key) == now:
+            data[key] = before
+    _write_json((folder or data_dir()) / "config.json", data)
 
 
 def load_state(folder: Path | None = None) -> dict[str, Any]:

@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.12.4] - 2026-12-02 (beta)
+
+Core synced with the app's 1.19.4 beta: the APRS-IS connection can use a whole filter typed in instead of the radius
+(the app's Settings › APRS-IS), and the core knows the app's start modes. Nothing changes in Home Assistant yet.
+
 ## [0.12.3] - 2026-12-02 (beta)
 
 Core synced with the app's 1.19.3 beta: the core can back up its data folder into a zip and restore it (the app's new
