@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.2] - 2026-12-02 (beta)
+
+Core synced with the app's 1.19.2 beta:
+
+- The BBS server reloads its users together with its settings, and checks a settings or users file before it is
+  written; the app uses this for its new BBS settings, users and file editor. Nothing changes in Home Assistant.
+
 ## [0.12.1] - 2026-12-02 (beta)
 
 Core synced with the app's 1.19.1 beta:

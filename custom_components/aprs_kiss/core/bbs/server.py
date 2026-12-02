@@ -22,6 +22,7 @@ from .storage import (
     Users,
     as_row,
     base_call,
+    fill,
     load_settings,
     prepare_folder,
     read_text,
@@ -87,8 +88,9 @@ class BbsServer:
         return self.settings.address or self.call
 
     def reload(self) -> None:
-        """Read bbs.toml again (raises BbsConfigError, keeping the old settings)."""
-        self.settings = load_settings(self.folder)
+        """Read bbs.toml and users.toml again (raises BbsConfigError, keeping the old ones)."""
+        settings, users = load_settings(self.folder), Users(self.folder)
+        self.settings, self.users = settings, users
         self._event("settings reloaded")
 
     # ─── connections ──────────────────────────────────────────────────────
@@ -409,17 +411,17 @@ class BbsServer:
     def _prompt(self) -> str:
         return f"{self.call} BBS>" + CR
 
-    def _fill(self, text: str, user: User) -> str:
+    def values(self, user: User) -> dict[str, Any]:
+        """What the placeholders in the texts are for this user."""
         total = len(self.store.messages)
         new = sum(1 for m in self.store.messages.values()
                   if m.number > user.last_listed and (m.kind == "B" or base_call(m.to) == user.call))
         mine = sum(1 for m in self.store.messages.values() if base_call(m.to) == user.call and user.call not in m.read_by)
-        values = {"call": user.call, "name": user.name or user.call, "bbs": self.call, "bbsname": self.settings.name,
-                  "sysop": self.sysop, "new": new, "mine": mine, "total": total}
-        try:
-            text = text.format(**values)
-        except (KeyError, IndexError, ValueError):
-            pass  # a typo in a text file must not break the BBS: show it as it is
+        return {"call": user.call, "name": user.name or user.call, "bbs": self.call, "bbsname": self.settings.name,
+                "sysop": self.sysop, "new": new, "mine": mine, "total": total}
+
+    def _fill(self, text: str, user: User) -> str:
+        text = fill(text, self.values(user))  # a typo in a text file must not break the BBS: shown as it is
         return text.rstrip("\n").replace("\n", CR) + CR
 
     def _out(self, conn: Conn, text: str) -> None:

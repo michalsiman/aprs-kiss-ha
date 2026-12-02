@@ -89,11 +89,18 @@ def prepare_folder(folder: Path, language: str = "en") -> None:
 def load_settings(folder: Path) -> BbsSettings:
     path = folder / "bbs.toml"
     try:
-        data = tomllib.loads(path.read_text(encoding="utf-8"))
+        text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         return BbsSettings()
+    return parse_settings(text, path.name)
+
+
+def parse_settings(text: str, name: str = "bbs.toml") -> BbsSettings:
+    """The settings in a bbs.toml text (raises BbsConfigError saying where it is wrong)."""
+    try:
+        data = tomllib.loads(text)
     except tomllib.TOMLDecodeError as err:
-        raise BbsConfigError(f"{path.name}: {err}") from None
+        raise BbsConfigError(f"{name}: {err}") from None
     out = BbsSettings()
     for (section, key), attr in _FIELDS.items():
         if key not in data.get(section, {}):
@@ -109,13 +116,13 @@ def load_settings(folder: Path) -> BbsSettings:
         else:
             ok = isinstance(value, str)
         if not ok:
-            raise BbsConfigError(f"{path.name}: [{section}] {key} = {value!r} is not valid")
+            raise BbsConfigError(f"{name}: [{section}] {key} = {value!r} is not valid")
         setattr(out, attr, value)
     old_idle = data.get("limits", {}).get("idle_timeout_min")  # before 0.1.13 the timeout was in minutes
     if "idle_timeout_sec" not in data.get("limits", {}) and isinstance(old_idle, int) and old_idle > 0:
         out.idle_timeout_sec = old_idle * 60
     if out.access_mode not in ("all", "list"):
-        raise BbsConfigError(f'{path.name}: [access] mode must be "all" or "list"')
+        raise BbsConfigError(f'{name}: [access] mode must be "all" or "list"')
     out.max_sessions = max(1, out.max_sessions)
     out.idle_timeout_sec = max(10, out.idle_timeout_sec)
     out.max_message_lines = max(1, out.max_message_lines)
@@ -192,6 +199,46 @@ def read_text(folder: Path, name: str) -> str:
         return ""
 
 
+# ─── the files the sysop edits in the app (BBS › Files) ───────────────────────
+
+EDITABLE = ("bbs.toml", "welcome.txt", "help.txt", "info.txt", "users.toml")
+TEXT_FILES = ("welcome.txt", "help.txt", "info.txt")
+PLACEHOLDERS = ("call", "name", "bbs", "bbsname", "sysop", "new", "mine", "total")
+
+
+def default_text(name: str, language: str = "en") -> str:
+    """What the file is in a new BBS folder (users.toml: only its header, no users)."""
+    if name == "users.toml":
+        return templates.USERS_HEADER
+    return templates.files(language)[name]
+
+
+def check_text(name: str, text: str) -> None:
+    """Raises BbsConfigError when the text would break the BBS (the settings and the users are TOML)."""
+    if name == "bbs.toml":
+        parse_settings(text, name)
+    elif name == "users.toml":
+        parse_users(text)
+    elif name not in EDITABLE:
+        raise BbsConfigError(f"{name}: not a BBS file")
+
+
+def save_file(folder: Path, name: str, text: str) -> None:
+    """One of the BBS files written whole, after it was checked (a broken one is never written)."""
+    text = text.replace("\r\n", "\n")
+    check_text(name, text)
+    folder.mkdir(parents=True, exist_ok=True)
+    write_text(folder, name, text)
+
+
+def fill(text: str, values: dict[str, Any]) -> str:
+    """The placeholders ({call}, {name}…) filled in; a typo in the text leaves it as it is."""
+    try:
+        return text.format(**values)
+    except (KeyError, IndexError, ValueError, AttributeError):
+        return text
+
+
 # ─── users ───────────────────────────────────────────────────────────────────
 
 
@@ -208,34 +255,53 @@ class User:
     connections: int = 0
 
 
+def parse_users(text: str) -> dict[str, User]:
+    """The users in a users.toml text (raises BbsConfigError saying where it is wrong)."""
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as err:
+        raise BbsConfigError(f"users.toml: {err}") from None
+    out: dict[str, User] = {}
+    users = data.get("users")
+    for call, row in (users.items() if isinstance(users, dict) else ()):
+        if not isinstance(row, dict):
+            continue
+        user = User(base_call(call))
+        for key, value in row.items():
+            if not hasattr(user, key) or key == "call":
+                continue
+            default = getattr(user, key)
+            if isinstance(default, bool):
+                if isinstance(value, bool):  # bool("false") would be True: a sysop by a typo
+                    setattr(user, key, value)
+            elif isinstance(default, (int, float)):
+                if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
+                    setattr(user, key, type(default)(value))
+            elif isinstance(value, str):
+                setattr(user, key, value)
+        out[user.call] = user
+    return out
+
+
 class Users:
     def __init__(self, folder: Path) -> None:
         self.path = folder / "users.toml"
         self.users: dict[str, User] = {}
         try:
-            data = tomllib.loads(self.path.read_text(encoding="utf-8"))
+            text = self.path.read_text(encoding="utf-8")
         except FileNotFoundError:
             return
-        except tomllib.TOMLDecodeError as err:
-            raise BbsConfigError(f"users.toml: {err}") from None
-        users = data.get("users")
-        for call, row in (users.items() if isinstance(users, dict) else ()):
-            if not isinstance(row, dict):
-                continue
-            user = User(base_call(call))
-            for key, value in row.items():
-                if not hasattr(user, key) or key == "call":
-                    continue
-                default = getattr(user, key)
-                if isinstance(default, bool):
-                    if isinstance(value, bool):  # bool("false") would be True: a sysop by a typo
-                        setattr(user, key, value)
-                elif isinstance(default, (int, float)):
-                    if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
-                        setattr(user, key, type(default)(value))
-                elif isinstance(value, str):
-                    setattr(user, key, value)
-            self.users[user.call] = user
+        self.users = parse_users(text)
+
+    def add(self, call: str) -> User:
+        """A user added by the sysop (for access mode "list"); an existing one is kept as it is."""
+        key = base_call(call)
+        if not key:
+            raise ValueError("callsign")
+        return self.users.setdefault(key, User(key))
+
+    def remove(self, call: str) -> bool:
+        return self.users.pop(base_call(call), None) is not None
 
     def get(self, call: str) -> User | None:
         return self.users.get(base_call(call))
