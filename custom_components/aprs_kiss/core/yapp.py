@@ -40,12 +40,17 @@ EF = bytes([ETX, 0x01])
 ET = bytes([EOT, 0x01])
 
 
+def _trim_utf8(text: str, limit: int = 200) -> bytes:
+    return text.encode("utf-8")[:limit].decode("utf-8", "ignore").encode("utf-8")
+
+
 def _with_len(kind: int, body: bytes) -> bytes:
+    body = body[:255]
     return bytes([kind, len(body)]) + body
 
 
 def header(name: str, size: int) -> bytes:
-    return _with_len(SOH, name.encode("utf-8")[:200] + b"\0" + str(size).encode() + b"\0")
+    return _with_len(SOH, _trim_utf8(name) + b"\0" + str(size).encode() + b"\0")
 
 
 def data_packets(data: bytes) -> list[bytes]:
@@ -53,11 +58,11 @@ def data_packets(data: bytes) -> list[bytes]:
 
 
 def cancel(reason: str) -> bytes:
-    return _with_len(CAN, reason.encode("utf-8")[:200])
+    return _with_len(CAN, _trim_utf8(reason))
 
 
 def refuse(reason: str) -> bytes:
-    return _with_len(NAK, reason.encode("utf-8")[:200])
+    return _with_len(NAK, _trim_utf8(reason))
 
 
 def resume(offset: int) -> bytes:
@@ -153,7 +158,7 @@ class Sender:
         elif kind == ACK and code == b"\x04" and self.state == "ending":  # AT
             self.state = "done"
             self.on_state("done", "")
-        elif kind == CAN:
+        elif kind == CAN and self.state not in ("done", "refused", "cancelled"):
             self.state = "cancelled"
             self.on_state("cancelled", body.decode("utf-8", "replace"))
             self.send(CA)
@@ -198,14 +203,14 @@ class Receiver:
 
     def _packet(self, kind: int, body: bytes) -> None:
         code = body[:1]
-        if kind == ENQ and code == b"\x01":  # SI
+        if kind == ENQ and code == b"\x01" and self.state in ("new", "ready"):  # SI
             self.state = "ready"  # the state first: the answer may come back before send() returns
             self.send(RR)
         elif kind == SOH and self.state == "ready":
             fields = body.split(b"\0")
             self.name = safe_name(fields[0].decode("utf-8", "replace"))
             try:
-                self.size = int(fields[1] or b"0") if len(fields) > 1 else 0
+                self.size = max(0, int(fields[1] or b"0")) if len(fields) > 1 else 0
             except ValueError:
                 self.size = 0
             self.state = "offered"
@@ -231,7 +236,7 @@ class Receiver:
             self.state = "done"
             self.on_state("done", str(self.path))
             self.send(AT)
-        elif kind == CAN:
+        elif kind == CAN and self.state not in ("done", "refused", "cancelled"):
             self._close()
             self.state = "cancelled"
             self.on_state("cancelled", body.decode("utf-8", "replace"))

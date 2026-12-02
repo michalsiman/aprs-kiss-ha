@@ -100,6 +100,8 @@ class Station:
         self.on_own_sent: Callable[[str], None] | None = None
         self.on_own_heard: Callable[[str, list[str]], None] | None = None
         # a station's packet noted (set by the engine): (its entry, "rf"/"is", when it was heard before or None)
+        self.on_acked: Callable[[OutgoingMessage], None] | None = None  # our message acknowledged
+        self.ascii_messages = False  # messages (":…" packets) sent without accents
         self.on_heard: Callable[[dict[str, Any], str, float | None], None] | None = None
         self.heard: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self.outgoing: OrderedDict[str, OutgoingMessage] = OrderedDict()
@@ -304,6 +306,8 @@ class Station:
             if msg and msg.to.upper() == sender.upper() and msg.state == "pending":
                 msg.state = "acked" if response == "ack" else "rejected"
                 msg.acked_at = now
+                if msg.state == "acked" and self.on_acked:
+                    self.on_acked(msg)
                 _LOGGER.debug("Message %s to %s %s", msg.msg_id, msg.to, msg.state)
             return
         msg_no = packet.get("msgNo")
@@ -342,6 +346,8 @@ class Station:
         path) while transmitting is on, and to APRS-IS while connected. Third-party
         packets from the internet go on RF only; acks to internet messages only to APRS-IS.
         """
+        if self.ascii_messages and info.startswith(":"):
+            info = aprs.plain_ascii(info)
         sent_is = False
         if to_is and self.send_is is not None:
             try:
@@ -384,6 +390,8 @@ class Station:
             raise ValueError(f"via must be one of {', '.join(VIA)}")
         to = str(Address.parse(to))
         msg_id = aprs.message_id(self._next_msg_number()) if want_ack else ""
+        if self.ascii_messages:
+            text = aprs.plain_ascii(text)
         msg = OutgoingMessage(msg_id or f"noack-{time.time():.0f}", to, aprs.clean_text(text, aprs.MAX_MESSAGE_TEXT), time.time(), via=via)
         info = aprs.message(to, msg.text, msg_id or None)
         await self.send_info(info, **VIA[via])

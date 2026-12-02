@@ -131,9 +131,15 @@ class BbsServer:
             return
         conn.last = time.time()
         conn.buffer += text.replace("\r\n", "\r").replace("\n", "\r")
-        if conn.mode == "body" and "\x1a" in conn.buffer:
-            conn.buffer = conn.buffer.replace("\x1a", "\x1a" + CR, 1)  # Ctrl-Z ends the text even without Enter
-        while CR in conn.buffer:
+        while True:
+            if conn.mode == "body" and "\x1a" in conn.buffer:
+                # Ctrl-Z ends the text even without Enter; checked on each line, as the subject line before it
+                # (in the same chunk) only switches to the text
+                z, cr = conn.buffer.find("\x1a"), conn.buffer.find(CR)
+                if cr == -1 or z + 1 < cr:
+                    conn.buffer = conn.buffer[:z + 1] + CR + conn.buffer[z + 1:]
+            if CR not in conn.buffer:
+                break
             line, conn.buffer = conn.buffer.split(CR, 1)
             self._line(conn, line)
             if conn.remote not in self.conns:  # said bye
@@ -164,9 +170,12 @@ class BbsServer:
 
     def beacon_text(self) -> str:
         unread = sorted({base_call(m.to) for m in self.store.messages.values() if m.kind != "B" and not m.is_read()})
-        return self.settings.beacon_text.format(bbs=self.call, bbsname=self.settings.name,
-                                                total=len(self.store.messages),
-                                                mailfor=" ".join(unread) if unread else "-")
+        try:
+            return self.settings.beacon_text.format(bbs=self.call, bbsname=self.settings.name,
+                                                    total=len(self.store.messages),
+                                                    mailfor=" ".join(unread) if unread else "-")
+        except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+            return self.settings.beacon_text  # a typo in bbs.toml must not break the BBS: sent as it is
 
     # ─── for the app ──────────────────────────────────────────────────────
 
@@ -202,6 +211,8 @@ class BbsServer:
             ended = mark in END_OF_TEXT or line.endswith("\x1a")
             if not ended:
                 conn.draft["lines"].append(line)
+            elif line.endswith("\x1a") and line[:-1].strip() and line[:-1].strip().upper() not in END_OF_TEXT:
+                conn.draft["lines"].append(line[:-1])  # text before Ctrl-Z on the same line
             if ended or len(conn.draft["lines"]) >= self.settings.max_message_lines:
                 if not ended:
                     self._out(conn, f"Message is at its limit of {self.settings.max_message_lines} lines." + CR)
@@ -251,7 +262,7 @@ class BbsServer:
             msgs = [m for m in msgs if m.kind == "B"][-LIST_DEFAULT:]
         elif cmd == "LL":
             n = int(args[0]) if args and args[0].isdigit() else LIST_DEFAULT
-            msgs = msgs[-n:]
+            msgs = msgs[-n:] if n > 0 else []  # msgs[-0:] would be all of them
         elif cmd in ("L<", "L>"):
             if not args:
                 self._out(conn, f"Usage: {cmd} callsign" + CR + self._prompt())

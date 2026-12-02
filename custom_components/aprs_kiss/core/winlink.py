@@ -26,7 +26,7 @@ CHALLENGE_SECONDS = 120  # the challenge is expected this soon after asking for 
 LOGIN_TEXT = "LOGIN"  # any text starts the login; this one says what it is
 BODY_LIMIT = 67  # one APRS message
 
-_CHALLENGE = re.compile(r"(?<![0-9])([1-9][0-9]{2})(?![0-9])")
+_CHALLENGE = re.compile(r"(?<![0-9])([1-9]{3})(?![0-9])")
 
 
 def is_gateway(call: str) -> bool:
@@ -44,6 +44,8 @@ def answer(challenge: str, password: str, rnd: random.Random | None = None) -> s
     order, then three random ones. ValueError when the password is too short for the challenge."""
     if not password:
         raise ValueError("no Winlink password")
+    if not challenge or len(challenge) != 3 or any(ch not in "123456789" for ch in challenge):
+        raise ValueError("bad Winlink challenge")
     picked = []
     for digit in challenge:
         pos = int(digit)
@@ -58,6 +60,8 @@ def answer(challenge: str, password: str, rnd: random.Random | None = None) -> s
 def body_lines(text: str, limit: int = BODY_LIMIT) -> list[str]:
     """A text for WLNK-1 as messages: each line of it one message, a long line cut between words. No
     "1/3" numbering (that would end up in the e-mail)."""
+    if limit < 1:
+        raise ValueError("limit must be positive")
     out: list[str] = []
     for line in (text or "").splitlines():
         line = " ".join(line.split())

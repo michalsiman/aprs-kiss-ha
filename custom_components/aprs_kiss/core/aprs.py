@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import math
 import re
+import unicodedata
 
 # APRS messages: at most 67 characters of text; no | ~ { in the text.
 MAX_MESSAGE_TEXT = 67
@@ -25,6 +26,20 @@ def clean_text(text: str, limit: int) -> str:
     """Printable ASCII-ish text without APRS control characters, cut to `limit`."""
     text = _FORBIDDEN.sub("", text).strip()
     return text[:limit]
+
+
+def plain_ascii(text: str) -> str:
+    """The text without accents ("Příliš žluťoučký" → "Prilis zlutoucky"), for radios that show only ASCII
+    (many Kenwoods and Yaesus turn UTF-8 letters into garbage). Letters with no plain form stay as they are."""
+    special = {"ł": "l", "Ł": "L", "đ": "d", "Đ": "D", "ß": "ss", "ø": "o", "Ø": "O", "æ": "ae", "Æ": "AE"}
+    out = []
+    for ch in text:
+        if ch in special:
+            out.append(special[ch])
+            continue
+        base = "".join(c for c in unicodedata.normalize("NFD", ch) if not unicodedata.combining(c))
+        out.append(base if base.isascii() else ch)  # Latin letters only: Cyrillic й stays й
+    return "".join(out)
 
 
 def addressee(call: str) -> str:

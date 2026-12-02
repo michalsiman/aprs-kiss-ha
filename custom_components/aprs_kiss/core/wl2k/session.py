@@ -192,8 +192,8 @@ class Session:
                 sid = line[1:-1].rsplit("-", 1)[-1].upper()
                 if "B2" not in sid:
                     raise B2FError(f"the remote does not speak B2F ({line})")
-            elif line.startswith(";PQ"):
-                challenge = line[5:].strip()
+            elif line.startswith(";PQ:") or line.startswith(";PQ "):
+                challenge = line[3:].lstrip(": \t").strip()
             elif line.endswith(">"):
                 break
         if not sid:
@@ -255,8 +255,8 @@ class Session:
                 await _call(on_status, f"sending {p.mid}")
                 await self._write_compressed(p)
         for p in props:
+            pending.pop(p.mid, None)  # '=' defers to a later session, not the next turn of this one
             if p.answer in "+-":
-                pending.pop(p.mid, None)
                 if p.answer == "+":
                     stats.sent.append(p.mid)
                 await _call(on_sent, p.mid, p.answer == "-")
@@ -294,7 +294,13 @@ class Session:
                 parts = line[3:].split()
                 if len(parts) < 4:
                     raise B2FError(f"bad proposal {line!r}")
-                p = Proposal(mid=parts[1], size=int(parts[2]), csize=int(parts[3]), code=line[1], kind=parts[0])
+                try:
+                    size, csize = int(parts[2]), int(parts[3])
+                except ValueError:
+                    raise B2FError(f"bad proposal {line!r}") from None
+                if size < 0 or csize < 0:
+                    raise B2FError(f"bad proposal {line!r}")
+                p = Proposal(mid=parts[1], size=size, csize=csize, code=line[1], kind=parts[0])
                 props.append(p)
             elif head == "FF":
                 self._remote_no_msgs = True
@@ -302,7 +308,10 @@ class Session:
             elif head == "FQ":
                 return True
             elif head == "F>":
-                theirs = int(line[2:].strip() or "0", 16)
+                try:
+                    theirs = int(line[2:].strip() or "0", 16)
+                except ValueError:
+                    raise B2FError(f"bad proposal checksum {line!r}") from None
                 if theirs != _checksum(lines):
                     raise B2FError("proposal checksum error")
                 break

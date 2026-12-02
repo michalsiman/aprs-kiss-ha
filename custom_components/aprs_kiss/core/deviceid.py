@@ -51,14 +51,26 @@ def _fixed(tocall: str) -> int:
 def use(data: dict[str, Any]) -> None:
     """Take the database (as tocalls.dense.json has it)."""
     global _tocalls, _mice, _legacy  # noqa: PLW0603
-    tocalls = data.get("tocalls") or {}
-    if not isinstance(tocalls, dict) or not tocalls:
+    if not isinstance(data, dict):
+        raise ValueError("not a JSON object")
+    raw_tocalls = data.get("tocalls")
+    if not isinstance(raw_tocalls, dict):
         raise ValueError("no tocalls")
+    tocalls = {k: v for k, v in raw_tocalls.items() if isinstance(k, str) and isinstance(v, dict)}
+    if not tocalls:
+        raise ValueError("no tocalls")
+    mice_raw = data.get("mice")
+    legacy_raw = data.get("micelegacy")
+    if (mice_raw is not None and not isinstance(mice_raw, dict)) or (
+        legacy_raw is not None and not isinstance(legacy_raw, dict)
+    ):
+        raise ValueError("bad mice table")
     # the most specific first: APDR16 before APDR?? before APZ*
     order = sorted(tocalls, key=lambda k: (-_fixed(k), "*" in k, -len(k)))
-    _tocalls = [(_pattern(k), tocalls[k]) for k in order]
-    _mice = dict(data.get("mice") or {})
-    _legacy = dict(data.get("micelegacy") or {})
+    new_tocalls = [(_pattern(k), tocalls[k]) for k in order]
+    new_mice = {k: v for k, v in (mice_raw or {}).items() if isinstance(k, str) and isinstance(v, dict)}
+    new_legacy = {k: v for k, v in (legacy_raw or {}).items() if isinstance(k, str) and isinstance(v, dict)}
+    _tocalls, _mice, _legacy = new_tocalls, new_mice, new_legacy
     _seen.clear()
 
 
@@ -165,6 +177,7 @@ def refresh(folder: Path, user_agent: str = "aprs-kiss") -> bool:
         body = resp.read()
     data = json.loads(body.decode("utf-8"))
     use(data)  # raises when it is not the database: nothing saved then
+    folder.mkdir(parents=True, exist_ok=True)
     tmp = folder / (CACHE_NAME + ".tmp")
     tmp.write_bytes(body)
     tmp.replace(folder / CACHE_NAME)

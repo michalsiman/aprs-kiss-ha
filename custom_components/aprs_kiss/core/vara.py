@@ -47,7 +47,7 @@ class VaraClient:
     # ─── lifecycle ────────────────────────────────────────────────────────
 
     async def start(self) -> None:
-        if not self._task:
+        if self._task is None or self._task.done():
             self._task = asyncio.create_task(self._run(), name="aprs_kiss_vara")
 
     async def stop(self) -> None:
@@ -64,6 +64,8 @@ class VaraClient:
                 with contextlib.suppress(Exception):
                     w.close()
         self._cmd_w = self._data_w = None
+        self.busy = self.ptt = False
+        self.buffer = 0
         if self.link_up:
             self.link_up = False
             self._status()
@@ -82,14 +84,24 @@ class VaraClient:
                 continue
             self.link_up, self.last_error = True, ""
             self._status()
-            await self.command(f"MYCALL {self.mycall}")
-            await self.command("LISTEN OFF")
-            readers = [asyncio.create_task(self._read_cmd(cmd_r)), asyncio.create_task(self._read_data(data_r))]
+            readers: list[asyncio.Task] = []
             try:
-                await asyncio.wait(readers, return_when=asyncio.FIRST_COMPLETED)
+                await self.command(f"MYCALL {self.mycall}")
+                await self.command("LISTEN OFF")
+                readers = [asyncio.create_task(self._read_cmd(cmd_r)), asyncio.create_task(self._read_data(data_r))]
+                done, _ = await asyncio.wait(readers, return_when=asyncio.FIRST_COMPLETED)
+                for t in done:
+                    if not t.cancelled():
+                        exc = t.exception()
+                        if isinstance(exc, (OSError, ConnectionError)):
+                            self.last_error = str(exc) or type(exc).__name__
+            except (OSError, ConnectionError) as err:
+                self.last_error = str(err) or type(err).__name__
             finally:
                 for t in readers:
                     t.cancel()
+                if readers:
+                    await asyncio.gather(*readers, return_exceptions=True)
                 self.last_error = self.last_error or "VARA closed the connection"
                 self._close()
             await asyncio.sleep(RECONNECT_SECONDS)

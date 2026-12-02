@@ -272,6 +272,8 @@ class Engine:
         self.station.on_own_sent = self.hearing.sent_packet
         self.station.on_own_heard = self._own_heard
         self.station.on_heard = self._station_heard
+        self.station.ascii_messages = conf.message_ascii
+        self.station.on_acked = lambda m: self._emit("acked", {"to": m.to, "msg_id": m.msg_id})
         self._build_bbs()
         self._build_gps()
         self.vara = None
@@ -758,6 +760,9 @@ class Engine:
         for s in self.sessions.values():
             s.close()
         self.sessions.clear()
+        for key in list(self._yapp):
+            self._transfer_link_gone(key, "stopped")
+        self._offers.clear()
         if self.gps:
             await self.gps.stop()
         if self.vara:
@@ -1891,10 +1896,11 @@ class Engine:
         key = str(addr)
         if key in self._yapp:
             raise ValueError(f"A file transfer with {key} is already running")
+        via = [Address.parse(p) for p in Config(path=path).paths()]
         name = yapp.safe_name(name)
         self.transfers.append({"remote": key, "direction": "out", "name": name, "size": len(data), "done": 0,
                                "offset": 0, "state": "connecting", "started": time.time(), "detail": ""})
-        sess = self._new_session(addr, [Address.parse(p) for p in Config(path=path).paths()])
+        sess = self._new_session(addr, via)
 
         def on_state(state: str, detail: str) -> None:
             changes: dict[str, Any] = {"state": state, "detail": detail}
@@ -1928,8 +1934,12 @@ class Engine:
             self._offers[key] = answer
             self._transfer_update(key, name=name, size=size, state="offered")
             self._emit("file_offer", {"remote": key, "name": name, "size": size})
-            # nobody answered in two minutes: refused
-            asyncio.get_running_loop().call_later(120, lambda: self.answer_file(key, False))
+            # nobody answered in two minutes: refused (only if this exact offer is still pending)
+            def expire() -> None:
+                if self._offers.get(key) is answer:
+                    self.answer_file(key, False)
+            with contextlib.suppress(RuntimeError):
+                asyncio.get_running_loop().call_later(120, expire)
 
         def on_state(state: str, detail: str) -> None:
             changes: dict[str, Any] = {"state": state}

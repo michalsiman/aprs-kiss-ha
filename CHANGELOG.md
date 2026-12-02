@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.12.1] - 2026-12-02 (beta)
+
+Core synced with the app's 1.19.1 beta:
+
+- Sturdier in many corners, thanks to a contributor: the BBS server (a typo in its files, Ctrl-Z, `LL 0`, user
+  rights read strictly), Winlink (the telnet login, B2F proposals, the mailbox), VARA after an error, Direwolf, GPS
+  sentences, YAPP file transfers, the APRSLink login challenge.
+- The core can send messages without accents (for radios that show only plain letters) and reports when our
+  message is acknowledged; neither changes anything in Home Assistant yet.
+
 ## [0.12.0] - 2026-12-01
 
 Everything from 0.11.1 – 0.11.3, core synced with the app's 1.19.0:

@@ -22,8 +22,8 @@ async def login(host: str, port: int, mycall: str, password: str = CMS_PASSWORD,
     reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port), timeout)
     try:
         while True:
-            raw = await asyncio.wait_for(reader.readuntil(b"\r"), timeout)
-            line = raw.strip().lower().decode("latin-1")
+            raw = await asyncio.wait_for(reader.readuntil(b":"), timeout)
+            line = raw.rsplit(b"\n", 1)[-1].rsplit(b"\r", 1)[-1].strip().lower().decode("latin-1")
             if line.startswith("callsign"):
                 writer.write(mycall.upper().encode() + b"\r")
                 await writer.drain()
@@ -31,8 +31,12 @@ async def login(host: str, port: int, mycall: str, password: str = CMS_PASSWORD,
                 writer.write(password.encode() + b"\r")
                 await writer.drain()
                 return reader, writer
-    except (asyncio.IncompleteReadError, asyncio.TimeoutError, OSError) as err:
+    except (asyncio.IncompleteReadError, asyncio.LimitOverrunError, asyncio.TimeoutError, OSError) as err:
         writer.close()
+        try:
+            await writer.wait_closed()
+        except OSError:
+            pass
         raise B2FError(f"telnet login to {host} failed: {err or type(err).__name__}") from err
 
 

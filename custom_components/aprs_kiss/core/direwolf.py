@@ -93,8 +93,11 @@ class Direwolf:
         self.log: deque[str] = deque(maxlen=LOG_LINES)
         self._reader: asyncio.Task | None = None
 
-    def configure(self, binary: str, config_text: str, folder: Path) -> None:
-        self.binary, self.config_text, self.config_path = binary, config_text, folder / CONFIG_NAME
+    def configure(self, binary: str, config_text: str, folder: Path | None) -> None:
+        from .config import data_dir  # noqa: PLC0415
+
+        base = Path(folder) if folder is not None else data_dir()
+        self.binary, self.config_text, self.config_path = binary, config_text, base / CONFIG_NAME
 
     @property
     def running(self) -> bool:
@@ -107,7 +110,8 @@ class Direwolf:
             raise OSError("Direwolf cannot be started from the Flatpak: start it yourself and use KISS over TCP/IP")
         if not self.binary:
             raise OSError("Direwolf is not installed")
-        assert self.config_path is not None
+        if self.config_path is None:
+            raise OSError("Direwolf is not configured")
         await asyncio.to_thread(self.config_path.parent.mkdir, parents=True, exist_ok=True)
         await asyncio.to_thread(self.config_path.write_text, self.config_text, "utf-8")
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # Windows: no console window

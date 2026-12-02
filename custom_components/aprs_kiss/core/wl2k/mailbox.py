@@ -19,6 +19,10 @@ INBOX, OUTBOX, SENT, ARCHIVE = "in", "out", "sent", "archive"
 FOLDERS = (INBOX, OUTBOX, SENT, ARCHIVE)
 
 
+def _mid_key(mid: str) -> str:
+    return "".join(ch for ch in mid if ch.isalnum())
+
+
 class Mailbox:
     def __init__(self, root: str | os.PathLike, call: str) -> None:
         self.dir = Path(root) / call.upper()
@@ -26,13 +30,13 @@ class Mailbox:
             (self.dir / f).mkdir(parents=True, exist_ok=True)
         self._read_file = self.dir / "read.json"
         try:
-            self._read: set[str] = set(json.loads(self._read_file.read_text()))
+            raw = json.loads(self._read_file.read_text(encoding="utf-8"))
+            self._read: set[str] = {_mid_key(x) for x in raw if isinstance(x, str)} if isinstance(raw, list) else set()
         except (OSError, ValueError):
             self._read = set()
 
     def _path(self, folder: str, mid: str) -> Path:
-        safe = "".join(ch for ch in mid if ch.isalnum())
-        return self.dir / folder / f"{safe}.b2f"
+        return self.dir / folder / f"{_mid_key(mid)}.b2f"
 
     def add(self, folder: str, msg: Message) -> None:
         path = self._path(folder, msg.mid)
@@ -69,23 +73,29 @@ class Mailbox:
             self._path(folder, mid).unlink()
         except OSError:
             pass
-        self._read.discard(mid)
+        self.mark_read(mid, False)
 
     def has(self, mid: str) -> bool:
         """Received already (in the inbox or the archive)."""
         return any(self._path(f, mid).exists() for f in (INBOX, ARCHIVE))
 
     def is_read(self, mid: str) -> bool:
-        return mid in self._read
+        return _mid_key(mid) in self._read
 
-    def mark_read(self, mid: str, read: bool = True) -> None:
-        if read == (mid in self._read):
-            return
-        (self._read.add if read else self._read.discard)(mid)
+    def _save_read(self) -> None:
+        tmp = self._read_file.with_suffix(".tmp")
         try:
-            self._read_file.write_text(json.dumps(sorted(self._read)))
+            tmp.write_text(json.dumps(sorted(self._read)), encoding="utf-8")
+            os.replace(tmp, self._read_file)
         except OSError:
             pass
+
+    def mark_read(self, mid: str, read: bool = True) -> None:
+        key = _mid_key(mid)
+        if read == (key in self._read):
+            return
+        (self._read.add if read else self._read.discard)(key)
+        self._save_read()
 
     def unread(self) -> int:
         return sum(1 for p in (self.dir / INBOX).glob("*.b2f") if p.stem not in self._read)

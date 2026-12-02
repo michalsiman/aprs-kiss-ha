@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import math
 import re
 import time
 from dataclasses import dataclass, field
@@ -147,7 +148,7 @@ def update_settings(folder: Path, values: dict[tuple[str, str], Any]) -> None:
         line = f"{key} = {_toml_value(value)}"
         current, start, end, found = None, None, len(lines), False
         for i, text in enumerate(lines):
-            head = re.match(r"\s*\[([^\]]+)\]\s*$", text)
+            head = re.match(r"\s*\[([^\]]+)\]\s*(?:#.*)?$", text)
             if head:
                 if current == section:
                     end = i
@@ -217,15 +218,23 @@ class Users:
             return
         except tomllib.TOMLDecodeError as err:
             raise BbsConfigError(f"users.toml: {err}") from None
-        for call, row in (data.get("users") or {}).items():
+        users = data.get("users")
+        for call, row in (users.items() if isinstance(users, dict) else ()):
+            if not isinstance(row, dict):
+                continue
             user = User(base_call(call))
             for key, value in row.items():
-                if hasattr(user, key) and key != "call":
-                    default = getattr(user, key)
-                    try:
+                if not hasattr(user, key) or key == "call":
+                    continue
+                default = getattr(user, key)
+                if isinstance(default, bool):
+                    if isinstance(value, bool):  # bool("false") would be True: a sysop by a typo
+                        setattr(user, key, value)
+                elif isinstance(default, (int, float)):
+                    if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
                         setattr(user, key, type(default)(value))
-                    except (TypeError, ValueError):
-                        pass
+                elif isinstance(value, str):
+                    setattr(user, key, value)
             self.users[user.call] = user
 
     def get(self, call: str) -> User | None:

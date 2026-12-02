@@ -129,7 +129,7 @@ class GpsReader:
         self._task: asyncio.Task | None = None
 
     async def start(self) -> None:
-        if not self._task:
+        if self._task is None or self._task.done():
             self._task = asyncio.create_task(self._run(), name="aprs_kiss_gps")
 
     async def stop(self) -> None:
@@ -189,7 +189,7 @@ class GpsReader:
                         self.speed, self.last_error, deadline = speed, "", None
                         self._set(True)
                         _LOGGER.info("GPS on %s at %d Bd", self.device, speed)
-                    if line.lstrip("$")[2:5] in ("RMC", "GGA"):
+                    if line.strip().lstrip("$")[2:5] in ("RMC", "GGA"):
                         self._on_fix(self.fix)
             if deadline and time.monotonic() > deadline and not self.connected:
                 return False

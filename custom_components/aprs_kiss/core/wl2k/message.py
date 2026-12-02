@@ -25,6 +25,7 @@ from __future__ import annotations
 import base64
 import datetime as dt
 import hashlib
+import os
 import re
 from dataclasses import dataclass, field
 
@@ -37,8 +38,9 @@ _DATE_FORMATS = (DATE_FORMAT, "%Y.%m.%d %H:%M", "%Y-%m-%d %H:%M", "%Y%m%d%H%M%S"
 
 def new_mid(call: str, now: dt.datetime | None = None) -> str:
     """A message id: 12 characters, unique for our callsign and the moment."""
+    salt = os.urandom(8) if now is None else b""
     now = now or dt.datetime.now(dt.timezone.utc)
-    digest = hashlib.md5(f"{now.isoformat()}-{call.upper()}".encode()).digest()
+    digest = hashlib.md5(f"{now.isoformat()}-{call.upper()}".encode() + salt).digest()
     return base64.b32encode(digest).decode()[:MAX_MID]
 
 
@@ -112,8 +114,9 @@ def parse_date(text: str) -> dt.datetime | None:
             continue
     try:  # RFC 5322, as some gateways write it
         from email.utils import parsedate_to_datetime
-        return parsedate_to_datetime(text)
-    except (TypeError, ValueError):
+        d = parsedate_to_datetime(text)
+        return d.replace(tzinfo=dt.timezone.utc) if d.tzinfo is None else d.astimezone(dt.timezone.utc)
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
@@ -194,11 +197,12 @@ class Message:
     @classmethod
     def from_bytes(cls, raw: bytes) -> "Message":
         raw = raw.lstrip(b"\r\n\t ")
-        end = raw.find(b"\r\n\r\n")
-        sep = 4
-        if end < 0:
-            end, sep = raw.find(b"\n\n"), 2
-        if end < 0:
+        crlf, lf = raw.find(b"\r\n\r\n"), raw.find(b"\n\n")
+        if crlf >= 0 and (lf < 0 or crlf < lf):
+            end, sep = crlf, 4
+        elif lf >= 0:
+            end, sep = lf, 2
+        else:
             raise ValueError("no end of headers")
         headers: list[tuple[str, str]] = []
         for line in re.split(rb"\r?\n", raw[:end]):
@@ -220,9 +224,13 @@ class Message:
         if m:
             charset = m.group(1)
         size = int((get("Body") or ["0"])[0] or 0)
+        if size < 0:
+            raise ValueError(f"negative body length: {size}")
         body_raw, rest = rest[:size], rest[size:]
         if rest.startswith(b"\r\n"):
             rest = rest[2:]
+        elif rest.startswith(b"\n"):
+            rest = rest[1:]
         try:
             body = body_raw.decode(charset)
         except (LookupError, UnicodeDecodeError):
@@ -235,6 +243,8 @@ class Message:
             rest = rest[n:]
             if rest.startswith(b"\r\n"):
                 rest = rest[2:]
+            elif rest.startswith(b"\n"):
+                rest = rest[1:]
         known = {"mid", "date", "type", "from", "to", "cc", "subject", "mbo", "body", "file",
                  "content-type", "content-transfer-encoding"}
         return cls(mid=(get("Mid") or [""])[0], sender=(get("From") or [""])[0], to=get("To"), cc=get("Cc"),
