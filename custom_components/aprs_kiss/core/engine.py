@@ -45,6 +45,7 @@ from . import digipeater, diskguard, netrom, packetlog, tak, uvcore, yapp
 from .tracker import Tracker, course_speed, distance_m
 from . import routes
 from .station import _track as station_track
+from . import takgate
 from . import vara as vara_mod
 from .gps import GpsFix, GpsReader, PushedGps
 from .config import MIN_BEACON_MINUTES, VERSION, Config, data_dir, load_heard, load_state, save_heard, save_state
@@ -132,6 +133,8 @@ TERMINAL_LOG_BYTES = 100 * 1_048_576  # … and at most this much in all (the ol
 
 class Engine:
     """One TNC with one callsign."""
+
+    on_phone = False  # set by the app on Android / iOS (TAK on the network then goes to ATAK on the same phone)
 
     def __init__(self, config: Config, data_folder: Path | None = None) -> None:
         self.config = config
@@ -284,6 +287,12 @@ class Engine:
         self.station.on_acked = lambda m: self._emit("acked", {"to": m.to, "msg_id": m.msg_id})
         self._build_bbs()
         self._build_gps()
+        self.takgate: takgate.TakGateway | None = None
+        if (conf.tak_net_out or conf.tak_net_in) and not self.bbs_mode:
+            self.takgate = takgate.TakGateway(
+                takgate.targets(conf.tak_net_targets, self.on_phone), conf.tak_net_in,
+                lambda: list(self.station.heard.values()), self._tak_net_event, send=conf.tak_net_out,
+                rf_only=conf.tak_net_rf_only)
         self.vara = None
         if conf.vara_host and conf.configured and not self.exclusive_mode:
             self.vara = vara_mod.VaraClient(conf.vara_host, int(conf.vara_port or vara_mod.DEFAULT_PORT), str(self.me),
@@ -441,6 +450,20 @@ class Engine:
                                      "hae": None if ev.hae >= tak.UNKNOWN else ev.hae, "speed": ev.speed,
                                      "course": ev.course, "battery": ev.battery, "stale": ev.stale_ms / 1000,
                                      "received": now, "via": str(frame.source)}
+        self._emit("tak", {"uid": ev.uid})
+        self._on_update()
+
+    def _tak_net_event(self, ev: tak.TakEvent, sender: str) -> None:
+        """A TAK user's position heard on the network (ATAK, WinTAK, iTAK): a TAK station on the map."""
+        if not ev.type.startswith("a-") or (ev.lat == 0.0 and ev.lon == 0.0):
+            return  # GeoChat, drawings, routes…: not shown (yet)
+        now = time.time()
+        self.tak_stations[ev.uid] = {"uid": ev.uid, "callsign": ev.callsign or ev.uid, "type": ev.type,
+                                     "team": ev.team, "role": ev.role, "lat": ev.lat, "lon": ev.lon,
+                                     "hae": None if ev.hae >= tak.UNKNOWN else ev.hae, "speed": ev.speed,
+                                     "course": ev.course, "battery": ev.battery,
+                                     "stale": ev.stale_ms / 1000 if ev.stale_ms else now + 10 * 60,
+                                     "received": now, "via": f"net {sender}".strip(), "net": True}
         self._emit("tak", {"uid": ev.uid})
         self._on_update()
 
@@ -759,6 +782,12 @@ class Engine:
             await self.gps.start()
         if self.vara:
             await self.vara.start()
+        if self.takgate:
+            try:
+                await self.takgate.start()
+            except OSError as err:
+                self.takgate.last_error = str(err)
+                _LOGGER.warning("TAK on the network not started: %s", err)
         if self.tak_mode:
             self._tak_task = asyncio.create_task(self._tak_loop(), name="aprs_kiss_tak")
         self._on_update()
@@ -778,6 +807,8 @@ class Engine:
             await self.gps.stop()
         if self.vara:
             await self.vara.stop()
+        if self.takgate:
+            await self.takgate.stop()
         if self._tak_task:
             self._tak_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
@@ -916,6 +947,8 @@ class Engine:
                 "phone": isinstance(self.gps, PushedGps),
                 "error": self.gps.last_error,
             } if self.gps else ({"error": self.gps_error} if self.gps_error else None),
+            "takgate": {"sent": self.takgate.sent_count, "heard": self.takgate.heard_count,
+                        "error": self.takgate.last_error} if self.takgate else None,
             "vara": {"link": self.vara.link_up, "error": self.vara.last_error, "state": self.vara.state,
                      "ptt": self.vara.ptt, "busy": self.vara.busy} if self.vara else None,
         }
