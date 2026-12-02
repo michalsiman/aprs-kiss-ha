@@ -253,6 +253,19 @@ class Frame:
         command = bool(raw_ssid[0] & 0x80) and not raw_ssid[1] & 0x80
         return cls(destination, source, addresses[2:], info, control, pid, command)
 
+    @classmethod
+    def from_tnc2(cls, line: str) -> Frame:
+        """A UI frame from a TNC2 text line "SRC>DEST,PATH*:info" (LoRa APRS trackers talk this way)."""
+        head, sep, info = line.rstrip("\r\n").partition(":")
+        if not sep or ">" not in head:
+            raise ValueError(f"Not a TNC2 line: {line[:40]!r}")
+        source, _gt, rest = head.partition(">")
+        parts = [p for p in rest.split(",") if p]
+        if not parts:
+            raise ValueError(f"No destination: {line[:40]!r}")
+        path = [Address.parse(p) for p in parts[1:] if not p.upper().startswith(("TCPIP", "QA"))][:MAX_DIGIPEATERS]
+        return cls(Address.parse(parts[0]), Address.parse(source), path, info.encode("utf-8", "replace"))
+
     def tnc2(self) -> str:
         """The frame in TNC2 text form, as aprslib parses it (UI frames)."""
         path = "".join(f",{d}{'*' if d.repeated else ''}" for d in self.path)

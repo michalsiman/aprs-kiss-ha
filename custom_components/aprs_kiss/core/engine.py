@@ -41,7 +41,7 @@ from .hearing import Hearing
 from .aprsis import AprsIsClient, gate_to_is, passcode, third_party
 from .ax25 import PF, U_DM, U_SABM, Address, Frame, frequency_command
 from .bbs import BbsConfigError, BbsServer
-from . import digipeater, netrom, tak, uvcore, yapp
+from . import digipeater, diskguard, netrom, packetlog, tak, uvcore, yapp
 from .tracker import Tracker, course_speed, distance_m
 from . import routes
 from .station import _track as station_track
@@ -126,6 +126,10 @@ __all__ = ["Engine", "TransmitRefused"]
 RECENT_RF = 60  # packets heard by radio kept for the station server's display
 
 
+TERMINAL_LOG_DAYS = 180  # terminal logs (Settings › Terminal) are kept this long …
+TERMINAL_LOG_BYTES = 100 * 1_048_576  # … and at most this much in all (the oldest go first)
+
+
 class Engine:
     """One TNC with one callsign."""
 
@@ -136,6 +140,7 @@ class Engine:
         self._msg_counter = 0
         self.messages: deque[dict[str, Any]] = deque(maxlen=MESSAGE_HISTORY)
         self.monitor: deque[str] = deque(maxlen=MONITOR_LINES)
+        self.packet_log = packetlog.PacketLog()  # the raw frames, for the packet log (hex) and a capture file
         self.monitor_rf: deque[str] = deque(maxlen=MONITOR_LINES)  # the same without APRS-IS lines
         self.terminal: deque[dict[str, Any]] = deque(maxlen=TERMINAL_LINES)
         self.chat: deque[dict[str, Any]] = deque(maxlen=CHAT_LINES)
@@ -174,6 +179,8 @@ class Engine:
         self.queried: dict[str, float] = {}  # our own general queries: when last sent
         self.digi_dedupe = digipeater.Dedupe()
         self.digipeated = 0
+        self._log_today = ""  # the terminal log file written last (a new one: old logs pruned)
+        self.digi_quiet = 0  # fill-in: frames another digipeater repeated first (viscous delay)
         self.telemetry = telemetry.Counter()
         self._telemetry_task: asyncio.Task | None = None
         self.winlink_busy = False  # an exchange with the CMS is running
@@ -273,6 +280,7 @@ class Engine:
         self.station.on_own_heard = self._own_heard
         self.station.on_heard = self._station_heard
         self.station.ascii_messages = conf.message_ascii
+        self.station.retry_delays = conf.retry_delays()
         self.station.on_acked = lambda m: self._emit("acked", {"to": m.to, "msg_id": m.msg_id})
         self._build_bbs()
         self._build_gps()
@@ -910,6 +918,7 @@ class Engine:
         if not self.station.tx_enabled:
             raise TransmitRefused("Transmitting is switched off")
         await self.connection.send(raw)
+        self.packet_log.add(raw, out=True)
         self._monitor(self._monitor_line(Frame.decode(raw)), outgoing=True)
 
     async def _send_quietly(self, raw: bytes) -> None:
@@ -931,6 +940,7 @@ class Engine:
     # ─── receiving ────────────────────────────────────────────────────────
 
     def _on_frame(self, raw: bytes) -> None:
+        self.packet_log.add(raw)
         try:
             frame = Frame.decode(raw)
         except ValueError as err:
@@ -1000,10 +1010,26 @@ class Engine:
         aliases = digipeater.parse_aliases(conf.digi_aliases)
         if not self.station.tx_enabled or (conf.digi_mode == "off" and not aliases):
             return
+        self.digi_dedupe.note(frame)
         out = digipeater.repeat(frame, self.me, conf.digi_mode, aliases, int(conf.digi_max_hops or 2))
         if out is not None and self.digi_dedupe.fresh(frame):
+            direct = not any(d.repeated for d in frame.path)
+            if conf.digi_mode == "fillin" and conf.digi_viscous and direct:
+                self._spawn(self._viscous(frame, out))  # waits: a wide digipeater may repeat it first
+                return
             self.digipeated += 1
             self._spawn(self._send_digipeated(out.encode()))
+
+    async def _viscous(self, frame: Frame, out: Frame) -> None:
+        """A fill-in digipeater's viscous delay: repeated only when no other digipeater did within a few seconds."""
+        since = time.monotonic()
+        await asyncio.sleep(digipeater.VISCOUS_SECONDS)
+        if self.digi_dedupe.repeated_since(frame, since):
+            self.digi_quiet += 1
+            _LOGGER.debug("Fill-in: %s already repeated by another digipeater, not again", frame.source)
+            return
+        self.digipeated += 1
+        await self._send_digipeated(out.encode())
 
     def _monitor(self, line: str, outgoing: bool = False) -> None:
         entry = f"{time.strftime('%H:%M:%S')} {'>>' if outgoing else '<<'} {line}"
@@ -1202,6 +1228,19 @@ class Engine:
             return
         kwargs = {"ambiguity": ambiguity} if ambiguity else {}
         await self.station.send_position(lat, lon, self._position_comment(text), rf=rf, to_is=to_is, **kwargs)
+
+    async def send_via_iss(self, comment: str = "") -> None:
+        """Our position once over the ISS's digipeater: by radio only, with the path ARISS (no APRS-IS copy)."""
+        from . import iss  # noqa: PLC0415
+
+        self._not_in_bbs_mode()
+        here = self.my_position()
+        if here is None:
+            raise ValueError("No position: type it in Settings › Station, or switch the GPS on")
+        conf = self.config
+        info = aprs_build.position(here[0], here[1], conf.symbol, comment or conf.comment,
+                                   ambiguity=int(conf.position_ambiguity or 0))
+        await self.station.send_info(info, rf=True, to_is=False, path=[iss.PATH])
 
     async def set_radio_frequency(self, mhz: float | None) -> None:
         """Tune a radio with a built-in KISS TNC (VR-N76, UV-PRO, GA-5WB, firmware 0.7.11+) to `mhz`, or (None)
@@ -1821,7 +1860,12 @@ class Engine:
 
     def message_state(self, msg_no: str | None) -> str | None:
         msg = self.station.outgoing.get(str(msg_no)) if msg_no else None
-        return msg.state if msg else None
+        return msg.shown_state if msg else None
+
+    def message_info(self, msg_no: str | None) -> dict[str, Any] | None:
+        """Our message's delivery: its state, tries and the digipeater that repeated it."""
+        msg = self.station.outgoing.get(str(msg_no)) if msg_no else None
+        return msg.as_dict() | {"shown": msg.shown_state} if msg else None
 
     # ─── terminal sessions ────────────────────────────────────────────────
 
@@ -2009,7 +2053,12 @@ class Engine:
             text = f"\n*** {time.strftime('%H:%M:%S', when)} {text.strip()}\n"
         try:
             folder = self.terminal_log_folder()
+            if diskguard.low(folder.parent):
+                return  # the disk is nearly full: the station goes on, the log waits
             folder.mkdir(parents=True, exist_ok=True)
+            if name != self._log_today:  # a new day's (or station's) file: old logs pruned first
+                self._log_today = name
+                diskguard.trim(folder, TERMINAL_LOG_DAYS, TERMINAL_LOG_BYTES, pattern="*.txt")
             with open(folder / name, "a", encoding="utf-8") as f:
                 f.write(text)
         except OSError as err:

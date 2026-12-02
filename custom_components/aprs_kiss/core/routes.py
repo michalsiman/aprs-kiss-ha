@@ -16,6 +16,8 @@ import zipfile
 import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from . import diskguard
 from xml.etree import ElementTree as ET  # noqa: N817
 
 from .tracker import distance_m
@@ -298,6 +300,8 @@ class Library:
 
 RECORD_METRES = 15  # a new point only after moving this far (no pile of points while standing)
 RECORD_DAYS = 7  # older points are dropped when the file is read
+RECORD_MAX_BYTES = 2_000_000  # … and when it grows past this
+RECORD_MAX_POINTS = 50_000  # never more points than this (some 1.5 MB)
 
 
 class WayRecorder:
@@ -306,15 +310,21 @@ class WayRecorder:
     def __init__(self, path: Path) -> None:
         self.path = Path(path)
         self.last: tuple[float, float] | None = None
+        self._added = 0
 
     def add(self, t: float, lat: float, lon: float) -> bool:
         if self.last and distance_m(*self.last, lat, lon) < RECORD_METRES:
             return False
         self.last = (lat, lon)
         try:
+            if diskguard.low(self.path.parent):
+                return False
             self.path.parent.mkdir(parents=True, exist_ok=True)
             with open(self.path, "a", encoding="ascii") as f:
                 f.write(f"{t:.0f},{lat:.6f},{lon:.6f}\n")
+            self._added += 1
+            if self._added % 500 == 0 or self.path.stat().st_size > RECORD_MAX_BYTES:
+                self.read(now=t)  # drops what is older than a week (also when nobody looks at it)
         except OSError:
             return False
         return True
@@ -338,6 +348,9 @@ class WayRecorder:
                 kept.append(line)
                 if t >= since:
                     out.append((t, lat, lon))
+        if len(kept) > RECORD_MAX_POINTS:  # a week of driving all day: only the newest
+            kept = kept[-RECORD_MAX_POINTS:]
+            out = [p for p in out if p[0] >= float(kept[0].split(",")[0])]
         if len(kept) < len(lines):  # old points dropped for good
             try:
                 self.path.write_text("".join(x + "\n" for x in kept), encoding="ascii")

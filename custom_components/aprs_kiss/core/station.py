@@ -57,10 +57,19 @@ class OutgoingMessage:
     state: str = "pending"  # pending, acked, rejected, failed
     acked_at: float | None = None
     via: str = "both"  # radio, internet or both
+    digipeated_by: str = ""  # the digipeater heard repeating it (before the ack): it is on its way
 
     def as_dict(self) -> dict[str, Any]:
         return {"id": self.msg_id, "to": self.to, "text": self.text, "state": self.state,
-                "tries": self.tries, "created": self.created, "acked_at": self.acked_at, "via": self.via}
+                "tries": self.tries, "created": self.created, "acked_at": self.acked_at, "via": self.via,
+                "digipeated_by": self.digipeated_by}
+
+    @property
+    def shown_state(self) -> str:
+        """What the user sees: pending splits into sent (nothing heard yet) and digipeated (a digipeater repeated it)."""
+        if self.state == "pending":
+            return "digipeated" if self.digipeated_by else "sent"
+        return self.state
 
 
 # Where a message goes: arguments for send_info.
@@ -102,6 +111,7 @@ class Station:
         # a station's packet noted (set by the engine): (its entry, "rf"/"is", when it was heard before or None)
         self.on_acked: Callable[[OutgoingMessage], None] | None = None  # our message acknowledged
         self.ascii_messages = False  # messages (":…" packets) sent without accents
+        self.retry_delays: tuple[int, ...] = ()  # seconds between a message's tries (empty: RETRY_DELAYS)
         self.on_heard: Callable[[dict[str, Any], str, float | None], None] | None = None
         self.heard: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self.outgoing: OrderedDict[str, OutgoingMessage] = OrderedDict()
@@ -128,6 +138,8 @@ class Station:
         if frame.source == self.me and self.on_own_heard:  # every copy counts (each digipeater's), not just the first
             self.on_own_heard(frame.info.decode("latin-1", "replace"),
                               [f"{d}{'*' if d.repeated else ''}" for d in frame.path])
+        if frame.source == self.me:
+            self._own_message_repeated(frame)
         tnc2 = frame.tnc2()
         key = f"{frame.source}>{frame.info!r}"
         self._expire(now)
@@ -276,6 +288,20 @@ class Station:
             if found:
                 history.note_telemetry(entry, found[0], found[1], now)
 
+    def _own_message_repeated(self, frame: Frame) -> None:
+        """Our message heard back through a digipeater: it left our radio and is on its way (state digipeated)."""
+        repeated = [str(d) for d in frame.path if d.repeated]
+        if not repeated:
+            return
+        info = frame.info.decode("utf-8", "replace")
+        if not info.startswith(":") or "{" not in info:
+            return
+        msg_id = info.rsplit("{", 1)[1].split("}")[0].strip()
+        msg = self.outgoing.get(msg_id)
+        if msg and msg.state == "pending" and not msg.digipeated_by:
+            msg.digipeated_by = repeated[-1]
+            self._on_update()
+
     def heard_state(self, now: float | None = None) -> list[dict[str, Any]]:
         """The stations heard in the last HEARD_KEEP, oldest first, to be saved."""
         now = time.time() if now is None else now
@@ -341,7 +367,8 @@ class Station:
         if len(self._tx_times) >= MAX_TX_PER_10_MIN:
             raise TransmitRefused(f"Transmit limit reached ({MAX_TX_PER_10_MIN} frames per 10 minutes)")
 
-    async def send_info(self, info: str, rf: bool = True, to_is: bool = True, dest: str | None = None) -> None:
+    async def send_info(self, info: str, rf: bool = True, to_is: bool = True, dest: str | None = None,
+                        path: list[str] | None = None) -> None:
         """Send one APRS information field from our callsign: on RF (over the configured
         path) while transmitting is on, and to APRS-IS while connected. Third-party
         packets from the internet go on RF only; acks to internet messages only to APRS-IS.
@@ -367,7 +394,8 @@ class Station:
             if self._tx_times and now - self._tx_times[-1] < MIN_TX_GAP:
                 await asyncio.sleep(MIN_TX_GAP - (now - self._tx_times[-1]))
             # dest: Mic-E carries the position in the destination address; else our software's TOCALL
-            frame = Frame(Address.parse(dest or aprs.TOCALL), self.me, list(self._path),
+            hops = [Address.parse(h) for h in path] if path is not None else list(self._path)
+            frame = Frame(Address.parse(dest or aprs.TOCALL), self.me, hops,
                           info.encode("utf-8", "replace"))
             await self._send_frame(frame.encode())
             if self.on_own_sent:
@@ -407,7 +435,8 @@ class Station:
         return msg
 
     async def _retry(self, msg: OutgoingMessage, info: str) -> None:
-        for delay in RETRY_DELAYS:
+        delays = self.retry_delays or RETRY_DELAYS
+        for delay in delays:
             await asyncio.sleep(delay)
             if msg.state != "pending":
                 break
@@ -418,7 +447,7 @@ class Station:
                 _LOGGER.debug("Retry of message %s not sent: %s", msg.msg_id, err)
             self._on_update()
         else:
-            await asyncio.sleep(RETRY_DELAYS[-1])
+            await asyncio.sleep(delays[-1])
         if msg.state == "pending":
             msg.state = "failed"
         self._on_update()

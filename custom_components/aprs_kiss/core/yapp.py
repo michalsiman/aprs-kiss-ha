@@ -27,6 +27,8 @@ import os
 from collections.abc import Callable
 from pathlib import Path
 
+from . import diskguard
+
 ENQ, SOH, STX, ETX, EOT, ACK, NAK, CAN = 0x05, 0x01, 0x02, 0x03, 0x04, 0x06, 0x15, 0x18
 BLOCK = 250  # data bytes per DT packet (YAPP allows up to 256)
 
@@ -217,6 +219,9 @@ class Receiver:
             self.on_state("offered", self.name)
             self.ask(self.name, self.size, self._answer)
         elif kind == STX and self.state == "receiving":
+            if (self.size and self.got + len(body) > self.size + 1024) or diskguard.low(self.folder):
+                self.cancel("too big" if self.size and self.got + len(body) > self.size + 1024 else "disk full")
+                return  # more than the header said (or the disk is nearly full): no further
             self._file.write(body)
             self.got += len(body)
             self.on_progress(self.got, self.size)
@@ -245,6 +250,9 @@ class Receiver:
     def _answer(self, yes: bool) -> None:
         if self.state != "offered":
             return
+        if yes and (diskguard.low(self.folder)
+                    or self.size > (diskguard.free_mb(self.folder) - diskguard.MIN_FREE_MB) * 1_048_576):
+            yes = False  # it would fill the disk: refused whatever the answer
         if not yes:
             self.state = "refused"
             self.on_state("refused", "")

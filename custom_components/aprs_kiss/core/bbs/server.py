@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .. import diskguard
 from .storage import (
     BbsSettings,
     Message,
@@ -32,6 +33,7 @@ CR = "\r"
 END_OF_TEXT = ("/EX", "\x1a", "***END", "/END")
 LIST_DEFAULT = 20
 LOG_LINES = 300
+LOG_FILE_BYTES = 1_048_576  # log.txt becomes log.txt.1 past this (two old ones kept)
 
 
 @dataclass
@@ -327,6 +329,8 @@ class BbsServer:
         self._out(conn, note + "Subject:" + CR)
 
     def _full(self) -> bool:
+        if diskguard.low(self.folder):
+            return True  # the disk is nearly full: no new messages, the BBS goes on
         return bool(self.settings.max_messages) and len(self.store.messages) >= self.settings.max_messages
 
     def _store_draft(self, conn: Conn) -> None:
@@ -432,6 +436,9 @@ class BbsServer:
         now = time.time()
         self.log.append((now, text))
         try:
+            if diskguard.low(self.folder):
+                raise OSError("disk nearly full")
+            diskguard.rotate(self.folder / "log.txt", LOG_FILE_BYTES, keep=2)
             with (self.folder / "log.txt").open("a", encoding="utf-8") as f:
                 f.write(f"{dt.datetime.fromtimestamp(now, dt.timezone.utc):%Y-%m-%d %H:%M:%S}Z {text}\n")
         except OSError:

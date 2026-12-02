@@ -32,5 +32,6 @@ SERVICES = (
     Service("UTC", "svc_utc", ("TIME",)),
     Service("9M2PJU-4", "svc_sat", ("satpass iss", "riseset", "whereami", "help")),
     Service("MAILMY", "svc_mail", ("EMAIL ", "SEND")),
+    Service("MAIL", "svc_aprsmail", ("APRSM", "@", "#", "join ", "unjoin ", "del")),  # aprs.wiki/mail (NA7Q)
     Service("WLNK-1", "svc_winlink", ("L", "R1", "Y1", "K1", "SP ", "SMS ", "/EX", "?")),
 )

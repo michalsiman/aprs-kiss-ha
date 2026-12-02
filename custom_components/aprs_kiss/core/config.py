@@ -21,7 +21,7 @@ from .ax25 import Address
 _LOGGER = logging.getLogger(__name__)
 
 APP_NAME = "aprs-kiss"
-VERSION = "1.19.4"
+VERSION = "1.19.5"
 # A beta (a pre-release on GitHub, tag vX.Y.Z-beta): betas take the next patch numbers (1.0.1, 1.0.2 …),
 # the next stable release a higher minor one (1.1.0), so updating always goes up.
 BETA = True
@@ -87,6 +87,7 @@ class Config:
     igate_rx: bool = False
     igate_tx: bool = False
     digi_mode: str = "off"  # APRS digipeater: "off", "fillin" (WIDE1-1) or "wide" (WIDEn-N up to digi_max_hops)
+    digi_viscous: bool = True  # fill-in: wait 5 s and stay quiet when another digipeater repeats it first
     digi_max_hops: int = 2  # the most hops a WIDEn-N path may ask for to be repeated
     digi_aliases: str = ""  # also repeat frames addressed to these (e.g. RELAY), besides our callsign
     # station telemetry (digipeater and iGate numbers, aprs.fi graphs): "" off, "internet", "radio", "both"
@@ -134,6 +135,9 @@ class Config:
     bulletin_km: int = 150  # the Bulletins screen: bulletins from stations this far (0 = all); heard by radio always
     winlink_password: str = ""  # Winlink (APRSLink, WLNK-1): only characters of it go on air, never the password
     stations_sort: str = "time"  # the Stations list: "time" (last heard first), "distance" (nearest first), "call"
+    map_rf_direct: bool = False  # map: green lines to the stations heard straight (no digipeater)
+    map_digi_cover: bool = False  # map: each digipeater's reach, lines to the stations it repeated first
+    map_packet_ways: bool = False  # map: a packet heard through digipeaters draws its way for a few seconds
     map_spread: bool = True  # zoomed in (500 m): markers that would cover each other spread out, a grey line to the place
     map_count: bool = True  # under the map's buttons: how many stations are on the map
     map_weather: bool = True  # the map's corner shows the temperature from the weather stations around us
@@ -170,6 +174,7 @@ class Config:
     sound_tx: bool = False  # a short beep whenever the radio transmits
     sound_messages: bool = True  # a sound for a new APRS message
     sound_acked: bool = True  # … when our message is acknowledged
+    msg_retries: str = "30, 60, 120, 240"  # seconds between a message's tries until it is acknowledged
     message_ascii: bool = False  # send messages without accents (radios that show only ASCII)
     backup_auto: bool = False  # a computer: a backup of all the app's data once a day, into backup_folder
     backup_folder: str = ""  # empty: aprs-kiss-backups in the home folder
@@ -217,6 +222,8 @@ class Config:
         if not 1 <= int(self.api_port or 0) <= 65535:
             self.api_port = 8765
         self.backup_keep = max(0, int(self.backup_keep or 0))
+        if self.mic_e_status == "emergency" and is_placeholder_call(self.callsign):
+            self.mic_e_status = "en_route"  # an EMERGENCY needs a real callsign: help must know who calls
         self.aprsis_filter = " ".join(str(self.aprsis_filter or "").split())[:512]  # one line, single spaces
         if self.start_mode not in ("last", "tracker", "digi", "igate", "digigate", "bbs"):
             self.start_mode = "last"
@@ -286,6 +293,16 @@ class Config:
     @property
     def map_paths(self) -> list[str]:
         return [line for line in self.map_files.splitlines() if line.strip()]
+
+    def retry_delays(self) -> tuple[int, ...]:
+        """The message retry schedule: 1–10 waits of 10 s to 1 h (anything else falls back to the default)."""
+        try:
+            out = tuple(int(x) for x in str(self.msg_retries).replace(";", ",").split(",") if x.strip())
+        except ValueError:
+            out = ()
+        if not out or len(out) > 10 or any(not 10 <= x <= 3600 for x in out):
+            return (30, 60, 120, 240)
+        return out
 
     def is_filter_for(self, host: str) -> str:
         """The APRS-IS filter typed for this server (each server remembers its own)."""
@@ -399,6 +416,14 @@ def _read_json(path: Path) -> Any:
 def load_config(folder: Path | None = None) -> Config:
     data = _read_json((folder or data_dir()) / "config.json")
     return Config.from_dict(data) if isinstance(data, dict) else Config()
+
+
+PLACEHOLDER_CALLS = ("N0CALL", "NOCALL", "MYCALL", "N0CALL-0")
+
+
+def is_placeholder_call(call: str) -> bool:
+    """No real callsign: empty or one of the examples (N0CALL…): never an EMERGENCY from it."""
+    return (call or "").strip().upper().split("-")[0] in ("",) + PLACEHOLDER_CALLS
 
 
 # values a start mode from the command line switched for this run only: {key: (saved before, switched to)}.

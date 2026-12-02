@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.12.5] - 2026-12-02 (beta)
+
+Core synced with the app's 1.19.5 beta:
+
+- Messages know when a digipeater repeated them (heard back) and the retry gaps can be set.
+- The fill-in digipeater waits 5 s and stays quiet when a wide digipeater repeated the packet first (viscous delay).
+- Limits so nothing written by itself fills the disk (BBS log and messages, received files, recorded track), and a
+  pause under 300 MB free.
+- New core parts used by the app (packet log, aprsnets.com nets, ISS passes, radio paths, GPX/KML); nothing changes
+  in Home Assistant's entities.
+
 ## [0.12.4] - 2026-12-02 (beta)
 
 Core synced with the app's 1.19.4 beta: the APRS-IS connection can use a whole filter typed in instead of the radius

@@ -78,17 +78,36 @@ def repeat(frame: Frame, me: Address, mode: str, aliases: list[Address] = (), ma
     return replace(frame, path=path)
 
 
+VISCOUS_SECONDS = 5.0  # a fill-in digipeater waits this long: a wide one that repeats it first makes it unneeded
+
+
 class Dedupe:
     """Remembers what was repeated, so the same frame heard again from another digipeater is not."""
 
     def __init__(self, seconds: float = DEDUPE_SECONDS) -> None:
         self.seconds = seconds
         self._seen: dict[tuple, float] = {}
+        self._repeated: dict[tuple, float] = {}  # frames heard already repeated by another digipeater: when
+
+    @staticmethod
+    def key(frame: Frame) -> tuple:
+        return (frame.source.call, frame.source.ssid, frame.destination.call, frame.destination.ssid, frame.info)
+
+    def note(self, frame: Frame, now: float | None = None) -> None:
+        """Every frame heard: one some digipeater has repeated already is remembered (for the viscous delay)."""
+        if any(d.repeated for d in frame.path):
+            now = time.monotonic() if now is None else now
+            self._repeated = {k: t for k, t in self._repeated.items() if now - t < self.seconds}
+            self._repeated[self.key(frame)] = now
+
+    def repeated_since(self, frame: Frame, since: float) -> bool:
+        """Another digipeater repeated this frame after `since` (a fill-in digipeater then stays quiet)."""
+        return self._repeated.get(self.key(frame), -1.0) >= since
 
     def fresh(self, frame: Frame, now: float | None = None) -> bool:
         now = time.monotonic() if now is None else now
         self._seen = {k: t for k, t in self._seen.items() if now - t < self.seconds}
-        key = (frame.source.call, frame.source.ssid, frame.destination.call, frame.destination.ssid, frame.info)
+        key = self.key(frame)
         if key in self._seen:
             return False
         self._seen[key] = now
