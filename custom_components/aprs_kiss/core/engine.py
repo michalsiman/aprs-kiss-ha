@@ -2252,6 +2252,22 @@ class Engine:
         self.chat.append(entry)
         self._emit("chat", {"entry": entry})
 
+    def clear_chat(self) -> int:
+        """The whole packet chat forgotten (it cannot be brought back); returns how many lines went."""
+        n = len(self.chat)
+        self.chat.clear()
+        self._emit("chat_cleared", {"count": n})
+        return n
+
+    def chat_text(self) -> str:
+        """The packet chat as plain text, one line per message (date, time, callsign, text), for a .txt file."""
+        out = []
+        for e in self.chat:
+            when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(e.get("time", 0)))
+            text = str(e.get("text", "")).replace("\n", "\n" + " " * 22)
+            out.append(f"{when}  {e.get('from', '')}: {text}")
+        return "\n".join(out) + ("\n" if out else "")
+
     async def send_chat(self, text: str) -> None:
         """Packet chat: just the text in a UI frame to CQ, direct (no digipeaters, nothing of APRS)."""
         self._not_in_bbs_mode()
