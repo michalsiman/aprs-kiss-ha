@@ -21,7 +21,7 @@ MIN_FREE_MB = 300  # below this nothing more is written by itself
 _CHECK_EVERY = 60.0  # seconds a disk check is trusted
 _cache: dict[str, tuple[float, bool]] = {}
 on_low: Callable[[str], None] | None = None  # told (once in a while) that writing paused, for the app to show it
-_last_told = 0.0
+_last_told: float | None = None
 
 
 def free_mb(path: Path) -> float:
@@ -44,7 +44,7 @@ def low(path: Path, now: float | None = None) -> bool:
         return cached[1]
     result = free_mb(path) < MIN_FREE_MB
     _cache[key] = (now, result)
-    if result and now - _last_told > 3600:
+    if result and (_last_told is None or now - _last_told > 3600):
         _last_told = now
         _LOGGER.warning("Less than %d MB free on the disk of %s: logs, tracks, received files and backups paused",
                         MIN_FREE_MB, path)

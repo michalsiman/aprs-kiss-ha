@@ -834,6 +834,15 @@ class Engine:
         self.station.heard = heard  # the stations heard stay on the map and in the list
         await self.start()
 
+    def forget_heard(self) -> int:
+        """All heard stations forgotten (a new place, a test, an event): the list and the map start empty and
+        fill again with what is heard from now on. Messages, objects and the history stay. Returns how many."""
+        n = len(self.station.heard)
+        self.station.heard.clear()
+        self._spawn(self.save_heard())
+        self._emit("stations_cleared", {"count": n})
+        return n
+
     async def save_heard(self) -> None:
         await asyncio.to_thread(save_heard, self.station.heard_state(), self._folder)
 

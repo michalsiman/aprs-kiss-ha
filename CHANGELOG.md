@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.6] - 2026-12-02 (beta)
+
+Core synced with the app's 1.19.6 beta:
+
+- Fixes from a code review in the core (YAPP, Winlink, VARA, the BBS, the low-disk notice right after boot).
+- The core can forget all heard stations at once (used by the app); nothing changes in Home Assistant's entities.
+
 ## [0.12.5] - 2026-12-02 (beta)
 
 Core synced with the app's 1.19.5 beta:
