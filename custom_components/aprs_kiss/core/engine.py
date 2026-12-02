@@ -294,9 +294,12 @@ class Engine:
                 lambda: list(self.station.heard.values()), self._tak_net_event, send=conf.tak_net_out,
                 rf_only=conf.tak_net_rf_only)
         self.vara = None
-        if conf.vara_host and conf.configured and not self.exclusive_mode:
+        # VARA and Data2G run on a computer: a phone never talks to them (a setting from a computer's backup stays)
+        if conf.vara_host and conf.configured and not self.exclusive_mode and not self.on_phone:
             self.vara = vara_mod.VaraClient(conf.vara_host, int(conf.vara_port or vara_mod.DEFAULT_PORT), str(self.me),
                                             self._vara_state, self._vara_text, self._on_update)
+            self.vara.listen = self.accept_incoming  # a file (or a chat) from another station over VARA too
+            self.vara.on_data = self._vara_data
         self.aprsis: AprsIsClient | None = None
         if conf.aprsis_on and conf.callsign and not self.exclusive_mode:
             code = conf.aprsis_passcode or passcode(str(self.me))
@@ -1974,17 +1977,22 @@ class Engine:
         self._emit("files", {"remote": key})
         self._on_update()
 
-    def send_file(self, remote: str, name: str, data: bytes, path: str = "") -> None:
-        """Connect to the station and send it a file (YAPP)."""
+    def send_file(self, remote: str, name: str, data: bytes, path: str = "", over: str = "packet") -> None:
+        """Connect to the station and send it a file (YAPP): over AX.25 packet through the TNC, or over a VARA
+        session (over="vara": VARA FM, VARA HF or Data2G's VARA port – faster, and the modem itself makes sure
+        everything arrives)."""
         self._not_in_bbs_mode()
         if not self.station.tx_enabled:
             raise TransmitRefused("Transmitting is switched off")
-        if not self.connection.connected:
-            raise ConnectionError("The TNC is not connected")
         addr = Address.parse(remote)
         key = str(addr)
         if key in self._yapp:
             raise ValueError(f"A file transfer with {key} is already running")
+        if over == "vara":
+            self._send_file_vara(key, yapp.safe_name(name), data, path)
+            return
+        if not self.connection.connected:
+            raise ConnectionError("The TNC is not connected")
         via = [Address.parse(p) for p in Config(path=path).paths()]
         name = yapp.safe_name(name)
         self.transfers.append({"remote": key, "direction": "out", "name": name, "size": len(data), "done": 0,
@@ -2004,8 +2012,35 @@ class Engine:
         self._yapp[key] = yapp.Sender(name, data, sess.send_bytes, on_state)
         sess.connect()
 
+    def _send_file_vara(self, key: str, name: str, data: bytes, path: str) -> None:
+        if not self.vara or not self.vara.link_up:
+            where = f"{self.config.vara_host}:{self.config.vara_port}" if self.config.vara_host else "(not set)"
+            raise ConnectionError(f"VARA is not reachable at {where}")
+        if self.vara.state != vara_mod.IDLE:
+            raise ConnectionError("VARA is already in a session")
+        self.transfers.append({"remote": key, "direction": "out", "name": name, "size": len(data), "done": 0,
+                               "offset": 0, "state": "connecting", "started": time.time(), "detail": "", "vara": True})
+        vara = self.vara
+
+        def on_state(state: str, detail: str) -> None:
+            changes: dict[str, Any] = {"state": state, "detail": detail}
+            if state == "sending":
+                changes["offset"] = int(detail or 0)
+                changes["data_started"] = time.time()
+                changes["acked_at_start"] = vara.delivered()
+            self._transfer_update(key, **changes)
+            if state in ("done", "refused", "cancelled"):
+                self._spawn(self._hang_up(key))
+
+        self._yapp[key] = yapp.Sender(name, data, vara.write, on_state)
+        vara.remote = key
+        self._spawn(vara.connect(key, Config(path=path).paths()))
+
     def transfer_progress(self, t: dict[str, Any]) -> int:
         """Bytes of the file the other side has (sending: acknowledged by the link)."""
+        if t["direction"] == "out" and t["state"] == "sending" and t.get("vara") and self.vara:
+            sent = self.vara.delivered() - t.get("acked_at_start", 0)
+            return max(0, min(t["size"], t.get("offset", 0) + sent))
         if t["direction"] == "out" and t["state"] == "sending":
             sess = self.sessions.get(t["remote"])
             if sess is not None:
@@ -2013,8 +2048,8 @@ class Engine:
                 return max(0, min(t["size"], t.get("offset", 0) + sent))
         return t.get("done", 0) if t["state"] != "done" else t["size"]
 
-    def _start_receiving(self, key: str) -> None:
-        sess = self.sessions[key]
+    def _start_receiving(self, key: str, send: Callable[[bytes], None] | None = None) -> None:
+        send = send or self.sessions[key].send_bytes
         folder = self.files_folder()
         self.transfers.append({"remote": key, "direction": "in", "name": "", "size": 0, "done": 0, "offset": 0,
                                "state": "waiting", "started": time.time(), "detail": ""})
@@ -2046,7 +2081,7 @@ class Engine:
                 t["done"] = got
                 self._emit("files", {"remote": key})
 
-        self._yapp[key] = yapp.Receiver(folder, sess.send_bytes, ask, on_state, on_progress)
+        self._yapp[key] = yapp.Receiver(folder, send, ask, on_state, on_progress)
 
     def answer_file(self, remote: str, accept: bool) -> None:
         answer = self._offers.pop(remote, None)
@@ -2061,6 +2096,13 @@ class Engine:
 
     async def _hang_up(self, key: str) -> None:
         await asyncio.sleep(3)  # the last packets and their acknowledgements first
+        if self._vara_session(key):
+            if self.vara.state == vara_mod.CONNECTED and key not in self._yapp:
+                while self.vara.buffer > 0 and self.vara.state == vara_mod.CONNECTED:
+                    await asyncio.sleep(1)  # VARA still sending the end: not cut off
+                with contextlib.suppress(ConnectionError, OSError):
+                    await self.vara.disconnect()
+            return
         sess = self.sessions.get(key)
         if sess is not None and sess.state == CONNECTED and key not in self._yapp:
             sess.disconnect()
@@ -2180,10 +2222,31 @@ class Engine:
         return bool(self.vara and self.vara.state != vara_mod.IDLE and self.vara.remote == key)
 
     def _vara_state(self, state: str, reason: str) -> None:
-        if self.vara and self.vara.remote:
-            self._terminal(self.vara.remote, "state", f"VARA: {reason}")
-            self._emit("state", {"remote": self.vara.remote, "state": state})
+        key = self.vara.remote if self.vara else ""
+        if key and key in self._yapp:  # a file transfer's session
+            handler = self._yapp[key]
+            if state == vara_mod.CONNECTED and isinstance(handler, yapp.Sender) and handler.state == "new":
+                handler.start()
+            elif state == vara_mod.IDLE:
+                self._transfer_link_gone(key, f"VARA: {reason}")
+            self._emit("files", {"remote": key})
+        elif key:
+            self._terminal(key, "state", f"VARA: {reason}")
+            self._emit("state", {"remote": key, "state": state})
         self._on_update()
+
+    def _vara_data(self, data: bytes) -> bool:
+        """A VARA session's data: a file transfer once one starts (YAPP), else text for the terminal."""
+        key = self.vara.remote if self.vara else ""
+        if not key:
+            return False
+        if key not in self._yapp and data[:2] == yapp.SI and self.config.files_accept:
+            self._start_receiving(key, self.vara.write)
+        handler = self._yapp.get(key)
+        if handler is None:
+            return False
+        handler.feed(data)
+        return True
 
     def _vara_text(self, text: str) -> None:
         if self.vara and self.vara.remote:

@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.12.9] - 2026-12-02 (beta)
+
+Core synced with the app's 1.19.9 beta: file transfers over VARA sessions and VARA answering connect requests
+(used by the app); nothing changes in Home Assistant's entities.
+
 ## [0.12.8] - 2026-12-02 (beta)
 
 Core synced with the app's 1.19.8 beta: a CoT gateway for TAK on the network (used by the app, off unless switched
