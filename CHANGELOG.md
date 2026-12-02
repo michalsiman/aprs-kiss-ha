@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.12.3] - 2026-12-02 (beta)
+
+Core synced with the app's 1.19.3 beta: the core can back up its data folder into a zip and restore it (the app's new
+Backup and restore); the settings know the app's daily-backup options. Nothing changes in Home Assistant – its own
+backups already include the integration's data.
+
 ## [0.12.2] - 2026-12-02 (beta)
 
 Core synced with the app's 1.19.2 beta:

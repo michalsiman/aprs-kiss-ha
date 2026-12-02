@@ -21,7 +21,7 @@ from .ax25 import Address
 _LOGGER = logging.getLogger(__name__)
 
 APP_NAME = "aprs-kiss"
-VERSION = "1.19.2"
+VERSION = "1.19.3"
 # A beta (a pre-release on GitHub, tag vX.Y.Z-beta): betas take the next patch numbers (1.0.1, 1.0.2 …),
 # the next stable release a higher minor one (1.1.0), so updating always goes up.
 BETA = True
@@ -168,6 +168,9 @@ class Config:
     sound_messages: bool = True  # a sound for a new APRS message
     sound_acked: bool = True  # … when our message is acknowledged
     message_ascii: bool = False  # send messages without accents (radios that show only ASCII)
+    backup_auto: bool = False  # a computer: a backup of all the app's data once a day, into backup_folder
+    backup_folder: str = ""  # empty: aprs-kiss-backups in the home folder
+    backup_keep: int = 14  # the newest N daily backups stay (0 = all of them)
     thursday_via: str = ""
     ota_via: str = ""  # how commands to the APRS OTA bot go (HOST and QSL always by radio)
     # Winlink over the internet (telnet): its screen hidden until the Winlink servers accept our client type
@@ -209,6 +212,8 @@ class Config:
         """Normalise and check; raises ValueError with a short reason."""
         if not 1 <= int(self.api_port or 0) <= 65535:
             self.api_port = 8765
+        self.backup_keep = max(0, int(self.backup_keep or 0))
+        self.backup_folder = str(self.backup_folder or "").strip()
         if self.callsign:
             self.callsign = str(Address.parse(self.callsign.strip()))
         for p in self.paths():
