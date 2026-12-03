@@ -22,6 +22,11 @@ RECONNECT_SECONDS = 10.0
 IDLE, CONNECTING, CONNECTED, DISCONNECTING = "idle", "connecting", "connected", "disconnecting"
 
 
+def _norm_call(call: str) -> str:
+    c = call.strip().upper()
+    return c[:-2] if c.endswith("-0") else c
+
+
 class VaraClient:
     """Keeps the TCP link to VARA up and runs one session through it.
 
@@ -40,6 +45,7 @@ class VaraClient:
         self.remote = ""
         self.busy = self.ptt = False
         self.buffer = 0
+        self.written = 0
         self.listen = False  # answer connect requests (a file or a keyboard chat from another station)
         # raw data of the session first (a file transfer, YAPP): True = taken, not text for the terminal
         self.on_data: Callable[[bytes], bool] | None = None
@@ -70,6 +76,7 @@ class VaraClient:
         self._cmd_w = self._data_w = None
         self.busy = self.ptt = False
         self.buffer = 0
+        self.written = 0
         if self.link_up:
             self.link_up = False
             self._status()
@@ -137,15 +144,17 @@ class VaraClient:
         word, _, rest = line.partition(" ")
         word = word.upper()
         if word == "CONNECTED":
-            parts = [x.upper() for x in rest.split()]  # CONNECTED <from> <to> [bandwidth]: the other one is them
+            parts = [_norm_call(x) for x in rest.split()]  # CONNECTED <from> <to> [bandwidth]: the other one is them
+            me = _norm_call(self.mycall)
             if len(parts) > 1:
-                self.remote = parts[0] if parts[1] == self.mycall and parts[0] != self.mycall else parts[1]
+                self.remote = parts[0] if parts[1] == me and parts[0] != me else parts[1]
             elif parts:
                 self.remote = parts[0]
             self.written = 0
             self._set(CONNECTED, f"connected to {self.remote}")
         elif word == "DISCONNECTED":
             self.buffer = 0
+            self.written = 0
             self._set(IDLE, "disconnected")
         elif word == "PENDING":
             self._set(self.state, "connect request on the air")

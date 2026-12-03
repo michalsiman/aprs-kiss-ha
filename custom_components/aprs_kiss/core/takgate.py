@@ -22,6 +22,7 @@ import calendar
 import contextlib
 import ipaddress
 import logging
+import math
 import socket
 import struct
 import time
@@ -60,38 +61,86 @@ _ALTERNATE = {">": "G-E-V-C", "k": "G-E-V-C", "u": "G-E-V-C", "v": "G-E-V-C", "^
               "#": "G-U-U-S-R", "&": "G-U-U-S-R", "_": "G-E-S", "-": "G-I"}
 
 
+# Our APRS icon set for ATAK / WinTAK (the app saves it as a ZIP: Settings › TAK). With "APRS icons" on, each
+# event names its picture in the set (<usericon iconsetpath="uid/group/file.png"/>), so TAK draws the same
+# symbol as our map. The uid must never change: it is how the clients find the set.
+ICONSET_UID = "472864a1-fe9b-45d0-8719-248d52ac0835"
+ICONSET_NAME = "APRS (APRS & Packet)"
+_ALT = "\\"  # the alternate table
+ICONSET_GROUPS = {"/": "Primary", _ALT: "Alternate"}
+ICONSET_OVERLAY = "Overlay"
+# the alternate symbols with an overlay character that the set has as their own picture (the others: without it)
+OVERLAID = ("I&", "R&", "T&", "L&", "L#", "1#", "S#", "D&", "W0", "E0", "I0")
+
+
+def icon_file(table: str, code: str) -> str:
+    """A symbol's file name in the icon set: the code's (and the overlay's) hex value."""
+    return f"{ord(code):02x}.png" if table in ICONSET_GROUPS else f"{ord(table):02x}-{ord(code):02x}.png"
+
+
+def icon_path(symbol: str | None, table: str | None) -> str | None:
+    """The icon set's path of an APRS symbol (for <usericon>); None when the set has no picture for it."""
+    if not symbol or len(symbol) != 1 or not 33 <= ord(symbol) <= 126:
+        return None
+    table = table or "/"
+    if table in ICONSET_GROUPS:
+        return f"{ICONSET_UID}/{ICONSET_GROUPS[table]}/{icon_file(table, symbol)}"
+    if table + symbol in OVERLAID:
+        return f"{ICONSET_UID}/{ICONSET_OVERLAY}/{icon_file(table, symbol)}"
+    return f"{ICONSET_UID}/{ICONSET_GROUPS[_ALT]}/{icon_file(_ALT, symbol)}"  # an overlay: its plain symbol
+
+
 def cot_type(symbol: str | None, table: str | None) -> str:
     """The CoT type of an APRS station: neutral, of the kind its symbol shows (a ground unit otherwise)."""
     kind = (_TYPES if (table or "/") == "/" else _ALTERNATE).get(symbol or "")
     return f"a-n-{kind or 'G'}"
 
 
+def _finite(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    f = float(value)
+    return f if math.isfinite(f) else None
+
+
 def _iso(ts: float) -> str:
-    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(ts)) + f".{int(ts * 1000) % 1000:03d}Z"
+    try:
+        return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(ts)) + f".{int(ts * 1000) % 1000:03d}Z"
+    except (OSError, OverflowError, ValueError):
+        now = time.time()
+        return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now)) + f".{int(now * 1000) % 1000:03d}Z"
 
 
-def station_event(entry: dict[str, Any], now: float | None = None, stale_s: float = STALE_SECONDS) -> bytes | None:
-    """A heard APRS station (the station list's entry) as a CoT event in XML; None without a position."""
-    lat, lon = entry.get("latitude"), entry.get("longitude")
+def station_event(entry: dict[str, Any], now: float | None = None, stale_s: float = STALE_SECONDS,
+                  icons: bool = False) -> bytes | None:
+    """A heard APRS station (the station list's entry) as a CoT event in XML; None without a position.
+    icons: name its picture in our icon set too (the TAK client needs the set installed)."""
+    lat, lon = _finite(entry.get("latitude")), _finite(entry.get("longitude"))
     call = str(entry.get("call") or "")
-    if lat is None or lon is None or not call:
+    if lat is None or lon is None or not (-90 <= lat <= 90 and -180 <= lon <= 180) or not call:
         return None
     now = time.time() if now is None else now
-    heard = float(entry.get("last_heard") or now)
-    alt = entry.get("altitude")
-    hae = f"{float(alt):.1f}" if isinstance(alt, (int, float)) else f"{tak.UNKNOWN:.1f}"
+    heard = _finite(entry.get("last_heard"))
+    if heard is None or heard <= 0:
+        heard = now
+    alt = _finite(entry.get("altitude"))
+    hae = f"{alt:.1f}" if alt is not None else f"{tak.UNKNOWN:.1f}"
     detail = [f"<contact callsign={quoteattr(call)}/>"]
-    speed, course = entry.get("speed"), entry.get("course")
-    if isinstance(speed, (int, float)) or isinstance(course, (int, float)):
-        detail.append(f'<track speed="{float(speed or 0) / 3.6:.2f}" course="{float(course or 0):.1f}"/>')
-    how = "RF" if entry.get("last_rf") and float(entry.get("last_rf") or 0) >= heard - 1 else "APRS-IS"
+    speed, course = _finite(entry.get("speed")), _finite(entry.get("course"))
+    if speed is not None or course is not None:
+        detail.append(f'<track speed="{(speed or 0.0) / 3.6:.2f}" course="{(course or 0.0):.1f}"/>')
+    last_rf = _finite(entry.get("last_rf"))
+    how = "RF" if last_rf is not None and last_rf >= heard - 1 else "APRS-IS"
     remarks = " ".join(x for x in (str(entry.get("comment") or "").strip(), f"(APRS {how})") if x)
     detail.append(f"<remarks>{escape(remarks)}</remarks>")
+    path = icon_path(entry.get("symbol"), entry.get("symbol_table")) if icons else None
+    if path:
+        detail.append(f"<usericon iconsetpath={quoteattr(path)}/>")
     return (f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
             f'<event version="2.0" uid={quoteattr(UID_PREFIX + call)} '
             f'type="{cot_type(entry.get("symbol"), entry.get("symbol_table"))}" how="m-g" '
             f'time="{_iso(now)}" start="{_iso(heard)}" stale="{_iso(heard + stale_s)}">'
-            f'<point lat="{float(lat):.6f}" lon="{float(lon):.6f}" hae="{hae}" ce="{tak.UNKNOWN:.1f}" '
+            f'<point lat="{lat:.6f}" lon="{lon:.6f}" hae="{hae}" ce="{tak.UNKNOWN:.1f}" '
             f'le="{tak.UNKNOWN:.1f}"/><detail>{"".join(detail)}</detail></event>').encode("utf-8")
 
 
@@ -126,11 +175,12 @@ def parse_xml(data: bytes) -> tak.TakEvent:
     if point is not None:
         try:
             ev.lat, ev.lon = float(point.get("lat", 0)), float(point.get("lon", 0))
-            ev.hae = float(point.get("hae", tak.UNKNOWN))
+            hae = float(point.get("hae", tak.UNKNOWN))
         except ValueError as err:
             raise ValueError("bad point") from err
         if not (-90 <= ev.lat <= 90 and -180 <= ev.lon <= 180):
             raise ValueError("point out of range")
+        ev.hae = hae if math.isfinite(hae) else tak.UNKNOWN
     detail = root.find("detail")
     if detail is not None:
         contact, group = detail.find("contact"), detail.find("__group")
@@ -139,11 +189,18 @@ def parse_xml(data: bytes) -> tak.TakEvent:
         if group is not None:
             ev.team, ev.role = group.get("name", ""), group.get("role", "")
         track, status = detail.find("track"), detail.find("status")
-        with contextlib.suppress(ValueError, TypeError):
-            if track is not None:
-                ev.speed, ev.course = float(track.get("speed", 0)), float(track.get("course", 0))
-            if status is not None and status.get("battery"):
-                ev.battery = int(float(status.get("battery")))
+        if track is not None:
+            with contextlib.suppress(ValueError, TypeError, OverflowError):
+                s, c = float(track.get("speed", 0)), float(track.get("course", 0))
+                if math.isfinite(s):
+                    ev.speed = s
+                if math.isfinite(c):
+                    ev.course = c
+        if status is not None and status.get("battery"):
+            with contextlib.suppress(ValueError, TypeError, OverflowError):
+                b = float(status.get("battery"))
+                if math.isfinite(b):
+                    ev.battery = int(b)
         remarks = detail.find("remarks")
         if remarks is not None and remarks.text:
             ev.extra["remarks"] = remarks.text
@@ -162,13 +219,20 @@ def targets(text: str, mobile: bool = False) -> list[tuple[str, int]]:
     the multicast group on a computer)."""
     out: list[tuple[str, int]] = []
     for part in text.replace(",", " ").split():
-        host, _, port = part.rpartition(":")
-        if not host:
+        if ":" in part:
+            host, _, port = part.rpartition(":")
+        else:
             host, port = part, str(MULTICAST[1])
+        host = host.strip("[]")
+        if not host:
+            continue
         try:
-            out.append((host.strip("[]"), int(port)))
+            port_num = int(port)
         except ValueError:
             continue
+        if not 1 <= port_num <= 65535:
+            continue
+        out.append((host, port_num))
     return out or [ATAK_INPUT if mobile else MULTICAST]
 
 
@@ -196,9 +260,9 @@ class TakGateway:
 
     def __init__(self, send_to: list[tuple[str, int]], listen: bool, stations: Callable[[], list[dict[str, Any]]],
                  on_event: Callable[[tak.TakEvent, str], None], send: bool = True,
-                 rf_only: bool = False) -> None:
+                 rf_only: bool = False, icons: bool = False) -> None:
         self.send_to, self.listen, self.send = send_to, listen, send
-        self.rf_only = rf_only
+        self.rf_only, self.icons = rf_only, icons
         self._stations, self._on_event = stations, on_event
         self._out: asyncio.DatagramTransport | None = None
         self._in: asyncio.DatagramTransport | None = None
@@ -213,10 +277,14 @@ class TakGateway:
         loop = asyncio.get_running_loop()
         if self.send:
             sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 1)  # the local network only
-            sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_LOOP, 1)  # WinTAK on this computer hears it
-            sock.setblocking(False)
-            self._out, _ = await loop.create_datagram_endpoint(asyncio.DatagramProtocol, sock=sock)
+            try:
+                sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 1)  # the local network only
+                sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_LOOP, 1)  # WinTAK on this computer hears it
+                sock.setblocking(False)
+                self._out, _ = await loop.create_datagram_endpoint(asyncio.DatagramProtocol, sock=sock)
+            except Exception:
+                sock.close()
+                raise
         if self.listen:
             try:
                 self._in, _ = await loop.create_datagram_endpoint(lambda: _Listen(self._heard),
@@ -224,19 +292,24 @@ class TakGateway:
             except OSError as err:
                 self.last_error = f"{MULTICAST[0]}:{MULTICAST[1]}: {err}"
                 _LOGGER.warning("TAK multicast not heard: %s", err)
-        self._task = asyncio.create_task(self._loop())
+        if self._out:
+            self._task = asyncio.create_task(self._loop())
 
     def _multicast_socket(self) -> socket.socket:
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        if hasattr(socket, "SO_REUSEPORT"):
-            with contextlib.suppress(OSError):
-                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)  # WinTAK / ATAK on this machine too
-        sock.bind(("", MULTICAST[1]))
-        group = struct.pack("4s4s", socket.inet_aton(MULTICAST[0]), socket.inet_aton("0.0.0.0"))
-        sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, group)
-        sock.setblocking(False)
-        return sock
+        try:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            if hasattr(socket, "SO_REUSEPORT"):
+                with contextlib.suppress(OSError):
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)  # WinTAK / ATAK on this machine too
+            sock.bind(("", MULTICAST[1]))
+            group = struct.pack("4s4s", socket.inet_aton(MULTICAST[0]), socket.inet_aton("0.0.0.0"))
+            sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, group)
+            sock.setblocking(False)
+            return sock
+        except Exception:
+            sock.close()
+            raise
 
     async def stop(self) -> None:
         if self._task:
@@ -275,6 +348,7 @@ class TakGateway:
         again = now - self._resent >= RESEND_SECONDS
         if again:
             self._resent = now
+            self._sent = {k: v for k, v in self._sent.items() if now - v <= MAX_AGE}
         n = 0
         for entry in self._stations():
             call = entry.get("call")
@@ -283,14 +357,14 @@ class TakGateway:
                 continue
             if not again and self._sent.get(call) == heard:
                 continue
-            data = station_event({**entry, "last_heard": heard}, now)
+            data = station_event({**entry, "last_heard": heard}, now, icons=self.icons)
             if data is None:
                 continue
             self._sent[call] = heard
             for target in self.send_to:
                 try:
                     self._out.sendto(data, target)
-                except OSError as err:
+                except (OSError, OverflowError) as err:
                     self.last_error = f"{target[0]}:{target[1]}: {err}"
             n += 1
         self.sent_count += n

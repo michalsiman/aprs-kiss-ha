@@ -51,7 +51,7 @@ from .gps import GpsFix, GpsReader, PushedGps
 from .config import MIN_BEACON_MINUTES, VERSION, Config, data_dir, load_heard, load_state, save_heard, save_state
 from .connection import KissConnection, TncSettings
 from .parser import parse
-from .session import CONNECT_ATTEMPTS, CONNECTED, DISCONNECTED, Session
+from .session import CONNECT_ATTEMPTS, CONNECTED, CONNECTING, DISCONNECTED, Session
 from .station import VIA as STATION_VIA
 from . import telemetry
 from . import wl2k
@@ -292,7 +292,7 @@ class Engine:
             self.takgate = takgate.TakGateway(
                 takgate.targets(conf.tak_net_targets, self.on_phone), conf.tak_net_in,
                 lambda: list(self.station.heard.values()), self._tak_net_event, send=conf.tak_net_out,
-                rf_only=conf.tak_net_rf_only)
+                rf_only=conf.tak_net_rf_only, icons=conf.tak_net_icons)
         self.vara = None
         # VARA and Data2G run on a computer: a phone never talks to them (a setting from a computer's backup stays)
         if conf.vara_host and conf.configured and not self.exclusive_mode and not self.on_phone:
@@ -2018,6 +2018,7 @@ class Engine:
             raise ConnectionError(f"VARA is not reachable at {where}")
         if self.vara.state != vara_mod.IDLE:
             raise ConnectionError("VARA is already in a session")
+        via = Config(path=path).paths()
         self.transfers.append({"remote": key, "direction": "out", "name": name, "size": len(data), "done": 0,
                                "offset": 0, "state": "connecting", "started": time.time(), "detail": "", "vara": True})
         vara = self.vara
@@ -2034,7 +2035,16 @@ class Engine:
 
         self._yapp[key] = yapp.Sender(name, data, vara.write, on_state)
         vara.remote = key
-        self._spawn(vara.connect(key, Config(path=path).paths()))
+        self._spawn(self._connect_vara_file(key, via))
+
+    async def _connect_vara_file(self, key: str, via: list[str]) -> None:
+        if not self.vara:
+            self._transfer_link_gone(key, "VARA is not available")
+            return
+        try:
+            await self.vara.connect(key, via)
+        except (ConnectionError, OSError) as err:
+            self._transfer_link_gone(key, f"VARA: {err}")
 
     def transfer_progress(self, t: dict[str, Any]) -> int:
         """Bytes of the file the other side has (sending: acknowledged by the link)."""
@@ -2091,20 +2101,25 @@ class Engine:
     def cancel_transfer(self, remote: str) -> None:
         handler = self._yapp.get(remote)
         if handler is not None:
-            handler.cancel()
+            with contextlib.suppress(ConnectionError, OSError):
+                handler.cancel()
             self._spawn(self._hang_up(remote))
 
     async def _hang_up(self, key: str) -> None:
+        if self._vara_session(key) and self.vara.state == vara_mod.CONNECTING and key not in self._yapp:
+            with contextlib.suppress(ConnectionError, OSError):
+                await self.vara.disconnect()
+            return
         await asyncio.sleep(3)  # the last packets and their acknowledgements first
         if self._vara_session(key):
-            if self.vara.state == vara_mod.CONNECTED and key not in self._yapp:
+            if self.vara.state in (vara_mod.CONNECTING, vara_mod.CONNECTED) and key not in self._yapp:
                 while self.vara.buffer > 0 and self.vara.state == vara_mod.CONNECTED:
                     await asyncio.sleep(1)  # VARA still sending the end: not cut off
                 with contextlib.suppress(ConnectionError, OSError):
                     await self.vara.disconnect()
             return
         sess = self.sessions.get(key)
-        if sess is not None and sess.state == CONNECTED and key not in self._yapp:
+        if sess is not None and sess.state in (CONNECTING, CONNECTED) and key not in self._yapp:
             sess.disconnect()
 
     def _transfer_link_gone(self, key: str, reason: str) -> None:

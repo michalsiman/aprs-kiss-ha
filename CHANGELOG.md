@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.12.10] - 2026-12-03 (beta)
+
+Core synced with the app's 1.19.10 beta: APRS icon paths for TAK on the network, a byte counter on the TNC link
+and safer TAK and VARA handling (used by the app); nothing changes in Home Assistant's entities.
+
 ## [0.12.9] - 2026-12-02 (beta)
 
 Core synced with the app's 1.19.9 beta: file transfers over VARA sessions and VARA answering connect requests

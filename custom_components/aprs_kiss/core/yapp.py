@@ -131,9 +131,11 @@ class Sender:
 
     def cancel(self, reason: str = "cancelled") -> None:
         if self.state not in ("done", "refused", "cancelled"):
+            was = self.state
             self.state = "cancelled"
             self.on_state("cancelled", reason)
-            self.send(cancel(reason))
+            if was != "new":
+                self.send(cancel(reason))
 
     def feed(self, data: bytes) -> None:
         for kind, body in self.parser.feed(data):

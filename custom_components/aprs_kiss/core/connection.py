@@ -76,6 +76,20 @@ def register_transport(kind: str, opener: Transport) -> None:
     TRANSPORTS[kind] = opener
 
 
+# USB serial adapters on macOS; any other /dev/cu.* port is a Bluetooth (SPP) one
+_MAC_USB = ("usbserial", "usbmodem", "slab_usbtouart", "wchusbserial", "usb")
+SILENT_BT_SECONDS = 30
+
+
+def mac_bluetooth_port(kind: str, device: str, platform: str) -> bool:
+    """A macOS Bluetooth serial port (cu.ICOMBTID-5200…), not a USB one. Such a port can open and stay silent
+    while macOS shows the device as connected (issue #6): it is then worth a hint."""
+    if platform != "darwin" or kind != "serial" or not device.startswith("/dev/cu."):
+        return False
+    name = device[len("/dev/cu."):].lower()
+    return not any(u in name for u in _MAC_USB) and name != "bluetooth-incoming-port"
+
+
 class KissConnection:
     """Keeps a KISS link up and hands received AX.25 frames to `on_frame`."""
 
@@ -96,6 +110,7 @@ class KissConnection:
         self.connected_since: float | None = None
         self.reconnects = 0
         self.last_error: str | None = None
+        self.bytes_in = 0  # bytes from the TNC since this connection came up
 
     async def start(self) -> None:
         self._stop.clear()
@@ -139,6 +154,7 @@ class KissConnection:
             self._writer = writer
             self.last_error = None
             delay = RECONNECT_MIN
+            self.bytes_in = 0
             self._set_state(True)
             _LOGGER.info("Connected to KISS TNC")
             decoder = KissDecoder()
@@ -148,6 +164,7 @@ class KissConnection:
                     data = await reader.read(1024)
                     if not data:
                         raise ConnectionResetError("TNC closed the connection")
+                    self.bytes_in += len(data)
                     for frame in decoder.feed(data):
                         try:
                             self._on_frame(frame)

@@ -21,7 +21,7 @@ from .ax25 import Address
 _LOGGER = logging.getLogger(__name__)
 
 APP_NAME = "aprs-kiss"
-VERSION = "1.19.9"
+VERSION = "1.19.10"
 # A beta (a pre-release on GitHub, tag vX.Y.Z-beta): betas take the next patch numbers (1.0.1, 1.0.2 …),
 # the next stable release a higher minor one (1.1.0), so updating always goes up.
 BETA = True
@@ -161,6 +161,8 @@ class Config:
     tak_net_out: bool = False  # send the heard APRS stations to TAK clients
     tak_net_rf_only: bool = False  # …only those heard by radio (not over the internet)
     tak_net_targets: str = ""  # "host:port …"; empty = ATAK on this phone (127.0.0.1:4242) / multicast on a computer
+    tak_net_icons: bool = True  # name our icon set's pictures in the events; a TAK client without the set
+    # installed draws its usual marker of the CoT type (ATAK's IconsMapAdapter falls back to it)
     tak_net_in: bool = False  # show TAK users heard on the network (multicast 239.2.3.1:6969) on the map
     vara_host: str = ""  # VARA FM's address for the terminal (empty = no VARA)
     vara_port: int = 8300  # its command port; the data port is the next one
