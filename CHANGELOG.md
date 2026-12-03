@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.12.15] - 2026-12-03 (beta)
+
+Core synced with the app's 1.19.15 beta (only its version; the map counter change is in the app); nothing changes
+in Home Assistant's entities.
+
 ## [0.12.14] - 2026-12-03 (beta)
 
 Core synced with the app's 1.19.14 beta: the areas of weather warnings (APRS multiline objects) are decoded with
