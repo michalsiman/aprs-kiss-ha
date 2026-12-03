@@ -34,8 +34,8 @@ MAX_TX_PER_10_MIN = 30
 MAX_HEARD = 500
 HEARD_KEEP = 24 * 3600  # stations heard in the last day come back after a restart (an update, the phone)
 IS_COPIES_SECONDS = 60  # copies of one packet through several iGates arrive within this time
-TRACK_SECONDS = 3600  # where each station was in the last hour, kept in memory only (the map's trails)
-TRACK_POINTS = 120
+TRACK_SECONDS = 24 * 3600  # where each station was in the last day (the map's trails: 15 min to 24 h)
+TRACK_POINTS = 240  # at most; past that the older half is thinned out (the recent part stays detailed)
 TRACK_MIN_MOVE_DEG = 0.0003  # about 30 m: a new point only when the station really moved
 
 
@@ -317,7 +317,7 @@ class Station:
 
     def restore_heard(self, entries: list[dict[str, Any]], now: float | None = None) -> int:
         """Stations saved before the last stop, back in the list (those heard since stay as they are); their
-        trails as they were (the map shows only the last half hour anyway). How many came back."""
+        trails as they were (the map shows as much of them as its trail length). How many came back."""
         now = time.time() if now is None else now
         fresh = sorted((e for e in entries if now - (e.get("last_heard") or 0) <= HEARD_KEEP),
                        key=lambda e: e.get("last_heard") or 0)
@@ -492,7 +492,8 @@ def _impossible(last: list, now: float, lat: float, lon: float) -> bool:
 
 
 def _track(entry: dict[str, Any], now: float, lat: float, lon: float) -> None:
-    """Add a position to the station's last hour, when it moved; older points drop out."""
+    """Add a position to the station's last day, when it moved; older points drop out. Over TRACK_POINTS,
+    every other point of the older half goes: the last hours stay detailed, the earlier ones coarser."""
     track = entry.setdefault("track", [])
     if track and _impossible(track[-1], now, lat, lon):
         track.clear()  # a jump no vehicle makes (a wrong position, a shared callsign): start again here
@@ -500,5 +501,7 @@ def _track(entry: dict[str, Any], now: float, lat: float, lon: float) -> None:
         track[-1][0] = now  # still there: just when it was last seen there
     else:
         track.append([now, lat, lon])
-    while track and (now - track[0][0] > TRACK_SECONDS or len(track) > TRACK_POINTS):
+    while track and now - track[0][0] > TRACK_SECONDS:
         track.pop(0)
+    if len(track) > TRACK_POINTS:
+        del track[1:len(track) // 2:2]  # the first point stays: the trail still reaches back as far

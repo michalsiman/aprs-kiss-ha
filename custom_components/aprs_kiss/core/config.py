@@ -21,7 +21,7 @@ from .ax25 import Address
 _LOGGER = logging.getLogger(__name__)
 
 APP_NAME = "aprs-kiss"
-VERSION = "1.19.15"
+VERSION = "1.19.16"
 # A beta (a pre-release on GitHub, tag vX.Y.Z-beta): betas take the next patch numbers (1.0.1, 1.0.2 …),
 # the next stable release a higher minor one (1.1.0), so updating always goes up.
 BETA = True
@@ -117,7 +117,8 @@ class Config:
     # notify of new ops; switched on for 12 hours at most, so the bot is never asked for days on end
     ota_watch_until: float = 0.0
     trail_colors: str = ""  # a trail colour per station, "OK1ABC-9=#1E88E5,..." (its trail then always drawn)
-    map_trails: bool = False  # the map draws where each moving station went in the last half hour
+    map_trails: bool = False  # the map draws where each moving station went, in the last map_trail_min minutes
+    map_trail_min: int = 30  # how far back the trails go: 15 min … 24 h (the map's trails button)
     map_files: str = ""  # imported offline maps (MBTiles, PMTiles, …), one path per line
     map_imported: bool = True  # offline: the imported map (when there is one) over the bundled one
     map_auto_order: bool = True  # imported maps: the most detailed on top; off: the order of the list (first on top)
@@ -211,6 +212,7 @@ class Config:
     sound_meet: bool = True  # … for a moving station ahead (tracker)
     menu_hidden: bool = False  # a computer: the menu hidden behind ☰, sliding in from the side as on a phone
     theme: str = "auto"  # auto (as the desktop), light, dark
+    color_scheme: str = "sage"  # sage, slate, sand, classic (the app theme's colours)
 
     @property
     def configured(self) -> bool:

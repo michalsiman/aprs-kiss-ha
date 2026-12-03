@@ -33,7 +33,7 @@ DMY_SLASH_COUNTRIES = {"GB", "IE", "FR", "BE", "LU", "IT", "ES", "PT", "BR", "AR
                        "AU", "NZ", "IN", "GR", "IL", "VN", "ID", "MY", "SG", "ZA", "EG"}
 ISO_COUNTRIES = {"SE", "LT", "CN", "JP", "KR", "TW", "HU", "CA", "MN", "IR"}
 LANGUAGE_DATES = {"en": "mdy", "fr": "dmy_slash", "it": "dmy_slash", "es": "dmy_slash", "pt_BR": "dmy_slash",
-                  "sv": "iso"}  # the country unknown: as the language mostly writes it; the rest 28.11.2026
+                  "sv": "iso", "ja": "iso", "zh": "iso", "vi": "dmy_slash", "hi": "dmy_slash"}  # the country unknown: as the language mostly writes it; the rest 28.11.2026
 CLOCK_12_COUNTRIES = {"US", "CA", "AU", "NZ", "IN", "PH", "PK", "BD", "EG", "SA", "MY", "CO", "IE"}
 SUNDAY_COUNTRIES = {"US", "CA", "BR", "MX", "JP", "IL", "PH", "IN", "ZA", "KR", "TW", "HK", "AR", "CO", "PE", "SA"}
 
