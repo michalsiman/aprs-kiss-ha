@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.12.14] - 2026-12-03 (beta)
+
+Core synced with the app's 1.19.14 beta: the areas of weather warnings (APRS multiline objects) are decoded with
+the object, and its comment is kept without the encoded outline; nothing else changes in Home Assistant's
+entities.
+
 ## [0.12.13] - 2026-12-03 (beta)
 
 Core synced with the app's 1.19.13 beta: the drawing order of imported offline maps (used by the app); nothing

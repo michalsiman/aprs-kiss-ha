@@ -17,7 +17,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import aprs, deviceid, history
+from . import aprs, deviceid, history, multiline
 from .ax25 import Address, Frame
 
 _LOGGER = logging.getLogger(__name__)
@@ -242,6 +242,14 @@ class Station:
         for k in ("latitude", "longitude", "symbol", "symbol_table", "comment", "speed", "course", "altitude", "status", "weather"):
             if packet.get(k) not in (None, {}, ""):
                 entry[k] = packet[k]
+        if packet.get("latitude") is not None and packet.get("longitude") is not None:
+            # a weather warning's area (multiline object, issue #27): kept as points, the comment without it
+            shape = multiline.parse(packet.get("comment"), packet["latitude"], packet["longitude"])
+            if shape:
+                entry["shape"] = shape.as_dict()
+                entry["comment"] = shape.text
+            else:
+                entry.pop("shape", None)
         if packet.get("latitude") is not None and packet.get("longitude") is not None:
             _track(entry, now, packet["latitude"], packet["longitude"])
             # a Mic-E position says a status ("000" = EMERGENCY); another kind of position ends it
