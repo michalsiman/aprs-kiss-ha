@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.12.17] - 2026-12-03 (beta)
+
+Core synced with the app's 1.19.17 beta (its version and the app's colour-scheme setting); nothing changes in
+Home Assistant's entities.
+
 ## [0.12.16] - 2026-12-03 (beta)
 
 Core synced with the app's 1.19.16 beta: stations' tracks are kept for a day (older parts thinned out) and a
