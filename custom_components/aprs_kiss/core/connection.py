@@ -22,8 +22,9 @@ _LOGGER = logging.getLogger(__name__)
 
 RECONNECT_MIN = 2.0
 RECONNECT_MAX = 60.0
-# A TNC on a cable or Bluetooth: looking for it is cheap, and a radio plugged in should be found at once.
-LOCAL_KINDS = {"usb", "serial", "bt", "ble"}
+# Wired local TNCs (USB or serial port) are cheap to poll and should connect at once when plugged in;
+# Bluetooth Classic and BLE back off exponentially to avoid continuous radio paging/scanning when off.
+LOCAL_KINDS = {"usb", "serial"}
 RECONNECT_LOCAL = 3.0
 
 

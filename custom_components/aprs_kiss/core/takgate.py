@@ -40,6 +40,7 @@ ATAK_INPUT = ("127.0.0.1", 4242)  # ATAK's own UDP input: on the same phone
 UID_PREFIX = "APRS-"  # our events' uids: APRS-OK1SIM-7
 STALE_SECONDS = 30 * 60  # a station not heard for this long goes grey in TAK
 RESEND_SECONDS = 120  # all stations again now and then: a TAK client started later gets them too
+BATCH_SECONDS = 2.0  # batch bursts of heard stations before flushing
 MAX_AGE = 60 * 60  # stations heard longer ago are not sent
 MAX_EVENT = 8192  # bytes: bigger datagrams are not read
 
@@ -269,6 +270,7 @@ class TakGateway:
         self._sent: dict[str, float] = {}  # call → its last_heard when sent
         self._resent = 0.0
         self._task: asyncio.Task | None = None
+        self._wake: asyncio.Event | None = None
         self.sent_count = 0
         self.heard_count = 0
         self.last_error = ""
@@ -332,13 +334,25 @@ class TakGateway:
         self.heard_count += 1
         self._on_event(ev, addr[0] if addr else "")
 
+    def notify(self) -> None:
+        """Wake the gateway loop when a station was heard, instead of polling every 2 s."""
+        wake = getattr(self, "_wake", None)
+        if wake is not None:
+            wake.set()
+
     async def _loop(self) -> None:
+        self._wake = asyncio.Event()
         while True:
             try:
                 self.flush()
             except Exception:  # noqa: BLE001 - one bad station must not stop the gateway
                 _LOGGER.exception("TAK gateway")
-            await asyncio.sleep(2)
+            self._wake.clear()
+            try:
+                await asyncio.wait_for(self._wake.wait(), timeout=RESEND_SECONDS)
+            except asyncio.TimeoutError:
+                continue
+            await asyncio.sleep(BATCH_SECONDS)  # batch bursts before flushing
 
     def flush(self, now: float | None = None) -> int:
         """The stations heard since they were last sent (all of them now and then); how many went."""

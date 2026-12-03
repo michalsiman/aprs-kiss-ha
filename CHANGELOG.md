@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.12.11] - 2026-12-03 (beta)
+
+Core synced with the app's 1.19.11 beta: fewer idle wake-ups (tracker, bulletins, TAK gateway), heard stations
+saved only when they changed, slower retries for an unreachable Bluetooth TNC; nothing changes in Home Assistant's
+entities.
+
 ## [0.12.10] - 2026-12-03 (beta)
 
 Core synced with the app's 1.19.10 beta: APRS icon paths for TAK on the network, a byte counter on the TNC link

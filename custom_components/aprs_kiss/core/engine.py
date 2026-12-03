@@ -193,6 +193,9 @@ class Engine:
         self._tasks: set[asyncio.Task] = set()
         self._beacon_task: asyncio.Task | None = None
         self._tracker_task: asyncio.Task | None = None
+        self._tracker_wake: asyncio.Event | None = None
+        self._bulletin_wake: asyncio.Event | None = None
+        self._heard_dirty = False
         self.tracker = Tracker()
         self.my_track: dict[str, Any] = {}  # where we went (GPS), the map's trail for our own station
         self.way_recorder = routes.WayRecorder((data_folder or data_dir()) / "my_way.csv")  # for "save my way"
@@ -873,17 +876,20 @@ class Engine:
         fill again with what is heard from now on. Messages, objects and the history stay. Returns how many."""
         n = len(self.station.heard)
         self.station.heard.clear()
+        self._heard_dirty = True
         self._spawn(self.save_heard())
         self._emit("stations_cleared", {"count": n})
         return n
 
     async def save_heard(self) -> None:
+        self._heard_dirty = False
         await asyncio.to_thread(save_heard, self.station.heard_state(), self._folder)
 
     async def _heard_save_loop(self) -> None:
         while True:
             await asyncio.sleep(HEARD_SAVE_SECONDS)
-            await self.save_heard()
+            if self._heard_dirty:
+                await self.save_heard()
 
     async def save(self) -> None:
         if self._save_handle:
@@ -1200,6 +1206,9 @@ class Engine:
         """Start (the first position goes out at once) or stop the tracker."""
         self.config.tracker_on = bool(on)
         self.tracker.last_time = None
+        wake = getattr(self, "_tracker_wake", None)
+        if wake is not None:
+            wake.set()
         self._emit("tracker")
         self._on_update()
 
@@ -1225,6 +1234,14 @@ class Engine:
 
     async def _tracker_loop(self) -> None:
         while True:
+            if not self.config.tracker_on:
+                wake = getattr(self, "_tracker_wake", None)
+                if wake is None:
+                    wake = self._tracker_wake = asyncio.Event()
+                wake.clear()
+                if not self.config.tracker_on:
+                    await wake.wait()
+                continue
             await asyncio.sleep(self.TRACKER_TICK)
             try:
                 await self.tracker_tick()
@@ -1374,6 +1391,9 @@ class Engine:
 
     def _station_heard(self, entry: dict[str, Any], via: str, previous: float | None) -> None:
         """A packet of a tracked callsign: an alert when it came on the air, came near or is heard directly."""
+        self._heard_dirty = True
+        if self.takgate:
+            self.takgate.notify()
         conf = self.config
         if not (conf.watch_on_air or conf.watch_near_km or conf.watch_direct) or entry.get("object_of"):
             return
@@ -1425,6 +1445,7 @@ class Engine:
         entry = self.board.add(item, packet.get("received_at") or time.time(), via,
                                self._distance_to(item["from"]).get("km"))
         if entry:
+            self._wake_bulletin()
             self._schedule_save()
             self._emit("bulletin", {"entry": entry})
 
@@ -1468,6 +1489,7 @@ class Engine:
             self.board.mine.extend(old)
             raise
         self.board.sent(entry, now)
+        self._wake_bulletin()
         self._schedule_save()
         self._emit("bulletin", {"mine": entry})
         self._on_update()
@@ -1503,9 +1525,27 @@ class Engine:
             self._emit("bulletin", {})
         return sent
 
+    def _wake_bulletin(self) -> None:
+        wake = getattr(self, "_bulletin_wake", None)
+        if wake is not None:
+            wake.set()
+
+    BULLETIN_TICK = 15.0
+
     async def _bulletin_loop(self) -> None:
         while True:
-            await asyncio.sleep(15)
+            if not self.board.mine and not self.objects.items:
+                wake = getattr(self, "_bulletin_wake", None)
+                if wake is None:
+                    wake = self._bulletin_wake = asyncio.Event()
+                wake.clear()
+                if not self.board.mine and not self.objects.items:
+                    if self.board.heard:
+                        with contextlib.suppress(asyncio.TimeoutError):
+                            await asyncio.wait_for(wake.wait(), timeout=60.0)
+                    else:
+                        await wake.wait()
+            await asyncio.sleep(self.BULLETIN_TICK)
             try:
                 await self.bulletin_tick()
                 await self.object_tick()
@@ -1518,6 +1558,7 @@ class Engine:
         """Ours on our own map and list too (as others see it: "object of OUR-CALL"); a killed one off them."""
         if not self.config.configured:
             return
+        self._heard_dirty = True
         line = f"{self.me}>{aprs_build.TOCALL}:{objects_mod.entry_info(entry)}"
         packet = parse(line)
         packet.update(raw=line, path=[] if via == "rf" else ["TCPIP"])
@@ -1547,6 +1588,7 @@ class Engine:
         if entry["next"] is None or entry["next"] > now:  # it starts later (or is kept off): nothing on the air now
             if replaces and replaces.strip() != entry["name"]:
                 await self.object_tick(now)
+            self._wake_bulletin()
             self._schedule_save()
             self._emit("objects", {"entry": entry})
             self._on_update()
@@ -1559,6 +1601,7 @@ class Engine:
         self.objects.sent(entry, now)
         if replaces and replaces.strip() != entry["name"]:
             await self.object_tick(now)  # the old name's kill right away
+        self._wake_bulletin()
         self._schedule_save()
         self._emit("objects", {"entry": entry})
         self._on_update()
@@ -1569,6 +1612,7 @@ class Engine:
         if self.objects.switch(name, on) is None:
             return
         await self.object_tick()
+        self._wake_bulletin()
         self._schedule_save()
         self._emit("objects", {})
         self._on_update()
@@ -1579,6 +1623,7 @@ class Engine:
         if entry is None:
             return
         await self.object_tick()
+        self._wake_bulletin()
         self._schedule_save()
         self._emit("objects", {})
         self._on_update()
