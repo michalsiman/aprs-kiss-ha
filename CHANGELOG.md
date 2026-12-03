@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.12.12] - 2026-12-03 (beta)
+
+Core synced with the app's 1.19.12 beta: message templates with variables (used by the app); nothing changes in
+Home Assistant's entities.
+
 ## [0.12.11] - 2026-12-03 (beta)
 
 Core synced with the app's 1.19.11 beta: fewer idle wake-ups (tracker, bulletins, TAK gateway), heard stations
