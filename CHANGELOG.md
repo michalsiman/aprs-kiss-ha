@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.12.18] - 2026-12-03 (beta)
+
+Core synced with the app's 1.19.18 beta (only its version); nothing changes in Home Assistant's entities.
+
 ## [0.12.17] - 2026-12-03 (beta)
 
 Core synced with the app's 1.19.17 beta (its version and the app's colour-scheme setting); nothing changes in
