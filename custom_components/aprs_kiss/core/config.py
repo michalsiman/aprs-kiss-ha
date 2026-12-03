@@ -21,10 +21,10 @@ from .ax25 import Address
 _LOGGER = logging.getLogger(__name__)
 
 APP_NAME = "aprs-kiss"
-VERSION = "1.19.18"
+VERSION = "2.0.0"
 # A beta (a pre-release on GitHub, tag vX.Y.Z-beta): betas take the next patch numbers (1.0.1, 1.0.2 …),
 # the next stable release a higher minor one (1.1.0), so updating always goes up.
-BETA = True
+BETA = False
 VERSION_LABEL = f"{VERSION} beta" if BETA else VERSION
 MIN_BEACON_MINUTES = 10
 
@@ -48,6 +48,7 @@ class Config:
     # Station
     callsign: str = ""
     path: str = "WIDE1-1,WIDE2-1"
+    own_paths: str = ""  # digipeater paths the user typed (not in the usual list), ";" between them, newest first
     symbol: str = "/-"
     profiles: str = ""  # up to three SSIDs with their own symbol, JSON (see profiles.py); empty = just the one above
     profile: int = 0  # the active one
