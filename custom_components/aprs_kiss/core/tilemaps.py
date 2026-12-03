@@ -559,6 +559,24 @@ def remove_map(path: str | Path, maps_dir: Path) -> None:
 # ─── the little web server the map reads the tiles from ──────────────────────
 
 
+def _area(source: TileSource) -> float:
+    if not source.bounds:
+        return 360.0 * 180.0  # unknown: as if it covered the world
+    w, s, e, n = source.bounds
+    return (e - w) * (n - s)
+
+
+def draw_order(sources: list[TileSource], auto: bool = True) -> list[int]:
+    """In which order the maps are drawn, bottom first (the last one on top). The list's order is the user's:
+    the first map is the most wanted, drawn on top. auto: the most detailed map on top instead – the one with
+    the deepest zoom, then the smaller area – so where a detailed map has tiles it shows, and around it or
+    zoomed out (each map is drawn only inside its bounds and from its least zoom) the broader one (issue #1)."""
+    by_user = list(range(len(sources)))[::-1]
+    if not auto:
+        return by_user
+    return sorted(by_user, key=lambda i: (sources[i].max_zoom, -_area(sources[i]), -i))
+
+
 class TileServer:
     """http://127.0.0.1:PORT/<key>/{z}/{x}/{y} for each open map; nothing else is served."""
 

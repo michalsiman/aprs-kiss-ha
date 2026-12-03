@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.12.13] - 2026-12-03 (beta)
+
+Core synced with the app's 1.19.13 beta: the drawing order of imported offline maps (used by the app); nothing
+changes in Home Assistant's entities.
+
 ## [0.12.12] - 2026-12-03 (beta)
 
 Core synced with the app's 1.19.12 beta: message templates with variables (used by the app); nothing changes in

@@ -21,7 +21,7 @@ from .ax25 import Address
 _LOGGER = logging.getLogger(__name__)
 
 APP_NAME = "aprs-kiss"
-VERSION = "1.19.12"
+VERSION = "1.19.13"
 # A beta (a pre-release on GitHub, tag vX.Y.Z-beta): betas take the next patch numbers (1.0.1, 1.0.2 …),
 # the next stable release a higher minor one (1.1.0), so updating always goes up.
 BETA = True
@@ -120,6 +120,7 @@ class Config:
     map_trails: bool = False  # the map draws where each moving station went in the last half hour
     map_files: str = ""  # imported offline maps (MBTiles, PMTiles, …), one path per line
     map_imported: bool = True  # offline: the imported map (when there is one) over the bundled one
+    map_auto_order: bool = True  # imported maps: the most detailed on top; off: the order of the list (first on top)
     map_dos_retro: bool = False  # imported APRSdos maps drawn as APRSdos did: on black, nothing else under them
     spot_last: str = ""  # Messages › Spot: the last spot (JSON: program, reference, frequency, mode, gateway)
     map_rf_km: int = 0  # the map shows stations heard on the radio this far (0 = no limit)
