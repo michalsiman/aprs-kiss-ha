@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.13.2] - 2026-12-04 (beta)
+
+Core synced with the app's 2.0.2 beta (only its version); nothing changes in Home Assistant's entities.
+
 ## [0.13.1] - 2026-12-04 (beta)
 
 Core synced with the app's 2.0.1 beta (only its version); nothing changes in Home Assistant's entities.
