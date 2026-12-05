@@ -458,6 +458,31 @@ def _field(name: str, value: object) -> str:
     return f"<{name}:{len(text)}>{text} " if text else ""
 
 
+def adif_record(q: dict, my_call: str, band: str | None = None, my_grid: bool = True,
+                extra: tuple[tuple[str, str], ...] = ()) -> str:
+    """One QSO of the log as an ADIF record (see to_adif); "" for one without a station or a time."""
+    import datetime as dt  # noqa: PLC0415
+
+    me = base_call(my_call)
+    station = str(q.get("station", "")).upper()
+    if not station or not q.get("time"):
+        return ""
+    when = dt.datetime.fromtimestamp(float(q["time"]), dt.timezone.utc)
+    grid = q.get("grid") or ""
+    mine = (q.get("my_grid") or "") if my_grid else ""
+    chase = q.get("role") == "chase"
+    rec = [_field("CALL", base_call(station)), _field("QSO_DATE", when.strftime("%Y%m%d")),
+           _field("TIME_ON", when.strftime("%H%M%S")), _field("BAND", band), _field("MODE", "PKT"),
+           _field("STATION_CALLSIGN", me), _field("OPERATOR", me),
+           _field("GRIDSQUARE", grid if _GRID.match(grid) else ""),
+           _field("MY_GRIDSQUARE", mine if _GRID.match(mine) else ""),
+           _field("DISTANCE", q.get("km")),
+           _field("SIG" if chase else "MY_SIG", "APRSOTA"),
+           _field("SIG_INFO" if chase else "MY_SIG_INFO", station if chase else my_call.upper()),
+           _field("COMMENT", q.get("text") or ""), *(_field(n, v) for n, v in extra), "<EOR>\n"]
+    return "".join(rec)
+
+
 def to_adif(log: list[dict], my_call: str, program: str = "APRS & Packet", version: str = "",
             band: str | None = None) -> str:
     """The QSO log in ADIF 3.1.4: one record a QSO, times in UTC, MODE PKT (APRS has no ADIF mode of its own),
@@ -470,22 +495,5 @@ def to_adif(log: list[dict], my_call: str, program: str = "APRS & Packet", versi
     out = [f"APRS OTA log of {me}, exported by {_ascii(program)}\n",
            _field("ADIF_VER", "3.1.4"), _field("PROGRAMID", program), _field("PROGRAMVERSION", version),
            _field("CREATED_TIMESTAMP", dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d %H%M%S")), "<EOH>\n\n"]
-    for q in sorted(log, key=lambda q: q.get("time", 0)):
-        station = str(q.get("station", "")).upper()
-        if not station or not q.get("time"):
-            continue
-        when = dt.datetime.fromtimestamp(float(q["time"]), dt.timezone.utc)
-        grid = q.get("grid") or ""
-        my_grid = q.get("my_grid") or ""
-        chase = q.get("role") == "chase"
-        rec = [_field("CALL", base_call(station)), _field("QSO_DATE", when.strftime("%Y%m%d")),
-               _field("TIME_ON", when.strftime("%H%M%S")), _field("BAND", band), _field("MODE", "PKT"),
-               _field("STATION_CALLSIGN", me), _field("OPERATOR", me),
-               _field("GRIDSQUARE", grid if _GRID.match(grid) else ""),
-               _field("MY_GRIDSQUARE", my_grid if _GRID.match(my_grid) else ""),
-               _field("DISTANCE", q.get("km")),
-               _field("SIG" if chase else "MY_SIG", "APRSOTA"),
-               _field("SIG_INFO" if chase else "MY_SIG_INFO", station if chase else my_call.upper()),
-               _field("COMMENT", q.get("text") or ""), "<EOR>\n"]
-        out.append("".join(rec))
+    out += [adif_record(q, my_call, band) for q in sorted(log, key=lambda q: q.get("time", 0))]
     return "".join(out)

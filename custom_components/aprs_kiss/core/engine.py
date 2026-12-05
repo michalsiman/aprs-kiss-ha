@@ -33,7 +33,7 @@ from typing import Any
 
 from . import aprs as aprs_build
 from . import direwolf
-from . import ota, queries, thursday, watch
+from . import logupload, ota, queries, thursday, watch
 from . import bulletins as bln
 from . import objects as objects_mod
 from . import objects_api
@@ -163,6 +163,7 @@ class Engine:
         self.ota_ops: dict[str, ota.Op] = {}  # by station, from CQ! and INFO!
         self.ota_ops_heard = 0.0  # when the last CQ! answer came
         self.ota_limiter = ota.Limiter()
+        self._upload_lock = asyncio.Lock()  # one upload of the OTA log at a time
         self._ota_recent: dict[str, float] = {}
         self.recent_rf: deque[dict[str, Any]] = deque(maxlen=RECENT_RF)  # the last packets heard by radio
         self.board = bln.Board()  # bulletins heard and our own still going out
@@ -1863,6 +1864,57 @@ class Engine:
         from .config import VERSION_LABEL  # noqa: PLC0415
 
         return ota.to_adif(self.ota_log, str(self.me), "APRS & Packet", VERSION_LABEL, band)
+
+    # ─── the OTA log to online logbooks ───────────────────────────────
+
+    def ota_login(self, service: str) -> bool:
+        """The login for "qrz" or "eqsl" is in Settings (and a callsign of our own)."""
+        c = self.config
+        return bool(c.configured and (c.qrz_key if service == "qrz" else c.eqsl_password))
+
+    def ota_pending(self, service: str) -> list[dict[str, Any]]:
+        """The QSOs of the log not yet uploaded there, the oldest first."""
+        return sorted((q for q in self.ota_log if not q.get(service) and q.get("station") and q.get("time")),
+                      key=lambda q: q["time"])
+
+    async def ota_upload(self, service: str, band: str) -> dict[str, Any]:
+        """The pending QSOs to "qrz" or "eqsl", with this band, one a request; each taken (or there already) is
+        marked in the log and not sent again. Stops when the service cannot be used (no connection, the login),
+        or after three refused in a row. {"sent", "dup", "failed", "error"}."""
+        from .config import VERSION  # noqa: PLC0415
+
+        out: dict[str, Any] = {"sent": 0, "dup": 0, "failed": 0, "error": ""}
+        async with self._upload_lock:
+            if not self.ota_login(service):
+                return out
+            c, me = self.config, str(self.me)
+            key, password, nickname = c.qrz_key, c.eqsl_password, c.eqsl_nickname
+            user = c.eqsl_user or ota.base_call(me)
+            agent = f"aprs-kiss/{VERSION} (+https://github.com/michalsiman/aprs-kiss-app)"
+            refused = 0
+            for q in self.ota_pending(service):
+                try:
+                    if service == "qrz":
+                        got = await asyncio.to_thread(logupload.send_qrz, ota.adif_record(q, me, band), key, agent)
+                    else:  # eQSL compares our locator with the profile's: left out
+                        record = ota.adif_record(q, me, band, my_grid=False,
+                                                 extra=(("APP_EQSL_QTH_NICKNAME", nickname),))
+                        got = await asyncio.to_thread(logupload.send_eqsl, record, user, password, agent)
+                except logupload.Rejected as err:
+                    out["failed"] += 1
+                    out["error"] = str(err)
+                    refused += 1
+                    if refused >= 3:
+                        break
+                    continue
+                except logupload.UploadError as err:
+                    out["error"] = str(err)
+                    break
+                refused = 0
+                out["sent" if got == "added" else "dup"] += 1
+                q[service] = time.time()
+                self._schedule_save()
+        return out
 
     def ota_read(self) -> None:
         if self.ota_unread():

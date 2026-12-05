@@ -21,7 +21,7 @@ from .ax25 import Address
 _LOGGER = logging.getLogger(__name__)
 
 APP_NAME = "aprs-kiss"
-VERSION = "2.1.0"
+VERSION = "2.1.1"
 # A beta (a pre-release on GitHub, tag vX.Y.Z-beta): betas take the next patch numbers (1.0.1, 1.0.2 …),
 # the next stable release a higher minor one (1.1.0), so updating always goes up.
 BETA = False
@@ -137,6 +137,11 @@ class Config:
     send_motion: bool = True  # privacy: speed and course go out with the position
     send_altitude: bool = True  # privacy: the altitude goes out with the position
     bulletin_km: int = 150  # the Bulletins screen: bulletins from stations this far (0 = all); heard by radio always
+    # APRS OTA log to online logbooks: the QRZ logbook's access key; the eQSL.cc login (user empty: the callsign)
+    qrz_key: str = ""
+    eqsl_user: str = ""
+    eqsl_password: str = ""
+    eqsl_nickname: str = ""  # eQSL's "QTH Nickname", when the account has more than one
     winlink_password: str = ""  # Winlink (APRSLink, WLNK-1): only characters of it go on air, never the password
     stations_sort: str = "time"  # the Stations list: "time" (last heard first), "distance" (nearest first), "call"
     map_rf_direct: bool = False  # map: green lines to the stations heard straight (no digipeater)
@@ -241,6 +246,8 @@ class Config:
         if self.start_mode not in ("last", "tracker", "digi", "igate", "digigate", "bbs"):
             self.start_mode = "last"
         self.backup_folder = str(self.backup_folder or "").strip()
+        for name in ("qrz_key", "eqsl_user", "eqsl_password", "eqsl_nickname"):
+            setattr(self, name, str(getattr(self, name) or "").strip())
         if self.callsign:
             self.callsign = str(Address.parse(self.callsign.strip()))
         for p in self.paths():
