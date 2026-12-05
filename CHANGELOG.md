@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.14.2] - 2026-12-05 (beta)
+
+Core synced with the app's 2.1.2 beta (only its version); nothing changes in Home Assistant's entities.
+
 ## [0.14.1] - 2026-12-05 (beta)
 
 Core synced with the app's 2.1.1 beta (the APRS OTA log can be uploaded to QRZ Logbook and eQSL from the core; the
