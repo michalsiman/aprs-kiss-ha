@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.15.2] - 2026-12-06 (beta)
+
+Core synced with the app's 2.2.2 beta (the MesNet chat in the core; MesNet frames no longer show up as APRS
+stations). Nothing changes in Home Assistant's entities.
+
 ## [0.15.1] - 2026-12-06 (beta)
 
 Core synced with the app's 2.2.1 beta (network analysis in the core: how the stations reach us by radio or the

@@ -21,7 +21,7 @@ from .ax25 import Address
 _LOGGER = logging.getLogger(__name__)
 
 APP_NAME = "aprs-kiss"
-VERSION = "2.2.1"
+VERSION = "2.2.2"
 # A beta (a pre-release on GitHub, tag vX.Y.Z-beta): betas take the next patch numbers (1.0.1, 1.0.2 …),
 # the next stable release a higher minor one (1.1.0), so updating always goes up.
 BETA = True
@@ -207,6 +207,7 @@ class Config:
     api_lan: bool = False  # also from other computers in the network (else this computer only)
     api_port: int = 8765
     api_key: str = ""  # Authorization: Bearer <key>
+    mesnet_baud: int = 1200  # the TNC's speed for MesNet: 1200 (FM, VHF) or 300 (HF SSB); sets the retry times
     api_send: bool = False  # the API may also send messages and queries (POST /send), not only objects
     start_mode: str = "last"  # computers: what runs after the start (startmode.MODES); "last": as it was left
     tx_on_start: bool = False  # Transmit switched on by itself after every start (an unattended digipeater or iGate)

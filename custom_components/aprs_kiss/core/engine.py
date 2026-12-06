@@ -33,7 +33,7 @@ from typing import Any
 
 from . import aprs as aprs_build
 from . import direwolf
-from . import logupload, ota, queries, thursday, watch
+from . import locgrid, logupload, mesnet, ota, queries, thursday, watch
 from . import bulletins as bln
 from . import objects as objects_mod
 from . import objects_api
@@ -169,6 +169,9 @@ class Engine:
         self.board = bln.Board()  # bulletins heard and our own still going out
         self._bulletin_task: asyncio.Task | None = None
         self.objects = objects_mod.Objects()  # our APRS objects, repeated with the bulletins' loop
+        # MesNet chat (HAM Radio Control's digital mode) over the TNC: 1200 Bd FM or 300 Bd HF
+        self.mesnet = mesnet.MesNet(lambda: self.me, self._mesnet_send, self._mesnet_locator, self._mesnet_changed,
+                                    lambda: int(self.config.mesnet_baud or 1200))
         self.api: objects_api.ObjectsApi | None = None
         self.hearing = Hearing()  # who hears us: digipeaters and iGates that passed our packets on  # the objects' REST API (Settings › API)
         self._chat_recent: dict[str, float] = {}
@@ -756,6 +759,7 @@ class Engine:
                     self._ota_read(e.get("text", ""), e.get("time", 0))
             self.board.load(stored.get("bulletins"))
             self.objects.load(stored.get("objects"))
+            self.mesnet.load(stored.get("mesnet"))
             # the stations heard in the last day, back on the map after a restart or an update
             self.station.restore_heard(await asyncio.to_thread(load_heard, self._folder))
             self.objects.resume(time.time())
@@ -801,6 +805,7 @@ class Engine:
 
     async def stop(self) -> None:
         self.running = False
+        self.mesnet.close()
         if self.api:
             await self.api.stop()
             self.api = None
@@ -903,7 +908,7 @@ class Engine:
                 "thursday_joined": self.thursday_joined, "thursday_cq": self.thursday_cq,
                 "ota": list(self.ota), "ota_state": self.ota_state.as_dict(), "ota_log": self.ota_log,
                 "ota_awards": self.ota_awards, "ota_seen": self.ota_seen, "bulletins": self.board.state(), "objects": self.objects.state(),
-                "telemetry_seq": self.telemetry.seq}
+                "telemetry_seq": self.telemetry.seq, "mesnet": self.mesnet.state()}
 
     def _schedule_save(self) -> None:
         if self._save_handle:
@@ -1011,6 +1016,8 @@ class Engine:
                 self._uvcore_frame(frame)
             return  # only TAK listens
         self._digipeat(frame)
+        if frame.is_ui and self.mesnet.handle(frame):
+            return  # MesNet: its own chat, never an APRS station or the packet chat
         if frame.is_ui:
             if frame.destination.call in (tak.DESTINATION, uvcore.DESTINATION):
                 return  # TAK (binary: protobuf, UV-CORE), only in TAK mode; never an APRS station or chat
@@ -2458,6 +2465,20 @@ class Engine:
             text = text[len(prefix):]
         self._chat_add({"time": now, "from": str(frame.source), "to": str(frame.destination),
                         "text": text, "out": False})
+
+    # ─── MesNet ───────────────────────────────────────────────────────────
+
+    async def _mesnet_send(self, raw: bytes) -> None:
+        self._not_in_bbs_mode()
+        await self.send_frame(raw)
+
+    def _mesnet_locator(self) -> str | None:
+        here = self.my_position()
+        return locgrid.name(here[0], here[1], 6).upper() if here else None
+
+    def _mesnet_changed(self, kind: str, data: dict[str, Any]) -> None:
+        self._schedule_save()
+        self._emit("mesnet", {"kind": kind, **data})
 
     def _chat_add(self, entry: dict[str, Any]) -> None:
         self.chat.append(entry)
