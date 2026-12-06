@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.17.1] - 2026-12-06 (beta)
+
+Core synced with the app's 2.4.1 beta (MesNet: longer messages fixed on Python 3.10). Nothing changes in Home
+Assistant's entities.
+
 ## [0.17.0] - 2026-12-06
 
 Stable version: core synced with the app's 2.4.0 (the MesNet core follows the official MesNet protocol

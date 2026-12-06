@@ -82,10 +82,16 @@ def is_mesnet(frame: Frame) -> bool:
     return frame.is_ui and frame.pid == PID and len(frame.info) >= 2 and frame.info[0] == MARK
 
 
+def deflate(data: bytes) -> bytes:
+    """Raw DEFLATE (no zlib header). zlib.compress takes wbits only from Python 3.11."""
+    c = zlib.compressobj(9, zlib.DEFLATED, -15)
+    return c.compress(data) + c.flush()
+
+
 def message_body(msg_id: int, text: str, ack: bool) -> bytes:
     """An M payload (after 0x1E): compressed when that makes it shorter. ValueError when it does not fit a frame."""
     raw = text.encode("utf-8")
-    packed = zlib.compress(raw, 9, -15) if len(raw) >= 60 else b""  # raw DEFLATE
+    packed = deflate(raw) if len(raw) >= 60 else b""
     zipped = bool(packed) and len(packed) < len(raw) * 0.9
     data = packed if zipped else raw
     body = bytes([ord("M"), msg_id & 255, (1 if zipped else 0) | (2 if ack else 0)]) + data
