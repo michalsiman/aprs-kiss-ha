@@ -24,14 +24,17 @@ class Entry:
     time: float
     out: bool  # sent by us
     raw: bytes
+    seq: int = 0  # numbered as logged (from 1): the API's "after"
 
 
 class PacketLog:
     def __init__(self, limit: int = LIMIT) -> None:
         self.entries: deque[Entry] = deque(maxlen=limit)
+        self.seq = 0
 
     def add(self, raw: bytes, out: bool = False, when: float | None = None) -> None:
-        self.entries.append(Entry(time.time() if when is None else when, out, bytes(raw)))
+        self.seq += 1
+        self.entries.append(Entry(time.time() if when is None else when, out, bytes(raw), self.seq))
 
     def clear(self) -> None:
         self.entries.clear()

@@ -1,5 +1,6 @@
-"""A small REST API for our APRS objects, so that another program – on this computer, a Raspberry Pi or a server –
-can make, change, switch and delete them (a club's repeater list, a contest logger, a script on a timer).
+"""A small REST API for other programs – on this computer, a Raspberry Pi or a server: our APRS objects (a club's
+repeater list, a contest logger, a script on a timer), and for scripts of one's own (instead of plug-ins loaded into
+the app) the stations heard, how they reach us, the frames on the air and, when allowed, sending messages.
 
 JSON over HTTP, described by OpenAPI 3 (GET /api/v1/openapi.json). Every request carries the key from Settings:
 
@@ -11,6 +12,10 @@ JSON over HTTP, described by OpenAPI 3 (GET /api/v1/openapi.json). Every request
   PUT    /api/v1/objects/{name}       make it, or replace all it says (lat and lon needed)
   PATCH  /api/v1/objects/{name}       change some of it ("enabled": false switches it off, "name" renames it)
   DELETE /api/v1/objects/{name}       off the maps (sent as killed) and out of the list
+  GET    /api/v1/stations?seconds=3600   the stations heard, each with how it reaches us (radio, digipeaters, internet)
+  GET    /api/v1/network?seconds=3600    the counts of that, by digipeater too: what is left with the internet down
+  GET    /api/v1/packets?after=N&wait=S  the frames heard and sent after number N; waits up to S s for new ones
+  POST   /api/v1/send                    a message or a query (only when Settings allow it; rate-limited)
 
 Only the standard library: a few requests a minute need no web framework.
 """
@@ -28,7 +33,9 @@ import time
 import urllib.parse
 from typing import TYPE_CHECKING, Any
 
+from . import netanalysis, packetlog
 from . import objects as obj
+from .ax25 import Address
 
 if TYPE_CHECKING:
     from .engine import Engine
@@ -39,6 +46,11 @@ DEFAULT_PORT = 8765
 PREFIX = "/api/v1"
 MAX_BODY = 64 * 1024
 TIMEOUT = 15.0
+
+MAX_WAIT = 25.0  # seconds a GET /packets may wait for new frames
+PACKETS_MAX = 500  # frames in one answer
+SEND_LIMIT = (10, 600.0)  # messages sent through the API: so many in so many seconds
+MAX_HOPS = 8  # digipeaters in an AX.25 path
 
 FIELDS = {"lat", "lon", "symbol", "comment", "frequency_mhz", "tone_hz", "offset_khz", "via", "every_minutes",
           "start", "until", "enabled", "name"}
@@ -159,6 +171,8 @@ class ObjectsApi:
         self.server: asyncio.base_events.Server | None = None
         self.error = ""
         self.requests = 0
+        self.query: dict[str, str] = {}
+        self.sent_times: list[float] = []
 
     async def start(self) -> None:
         try:
@@ -189,7 +203,8 @@ class ObjectsApi:
             status, body = 500, {"error": str(err)}
         data = b"" if body is None else json.dumps(body, ensure_ascii=False, indent=1).encode()
         reason = {200: "OK", 201: "Created", 204: "No Content", 400: "Bad Request", 401: "Unauthorized",
-                  404: "Not Found", 405: "Method Not Allowed", 413: "Payload Too Large", 500: "Internal Server Error",
+                  403: "Forbidden", 404: "Not Found", 405: "Method Not Allowed", 413: "Payload Too Large",
+                  429: "Too Many Requests", 500: "Internal Server Error",
                   503: "Service Unavailable"}.get(status, "")
         head = [f"HTTP/1.1 {status} {reason}", "Connection: close", f"Content-Length: {len(data)}"]
         if data:
@@ -227,7 +242,9 @@ class ObjectsApi:
             raise ApiError(413, "The body is too big")
         raw = await reader.readexactly(length) if length else b""
         self.requests += 1
-        path = urllib.parse.urlsplit(target).path.rstrip("/")
+        split = urllib.parse.urlsplit(target)
+        path = split.path.rstrip("/")
+        self.query = dict(urllib.parse.parse_qsl(split.query))
         if path == PREFIX + "/openapi.json" and method == "GET":
             return 200, openapi()
         auth = headers.get("authorization", "")
@@ -256,6 +273,15 @@ class ObjectsApi:
             return 200, {"app": "APRS & Packet", "version": VERSION,
                          "callsign": str(engine.me) if engine.config.configured else None,
                          "transmit": engine.tx_enabled, "objects": len(engine.objects.live())}
+        if path in (PREFIX + "/stations", PREFIX + "/network", PREFIX + "/packets"):
+            if method != "GET":
+                raise ApiError(405, "GET only")
+            return 200, (self._stations() if path.endswith("/stations") else
+                         self._network() if path.endswith("/network") else await self._packets())
+        if path == PREFIX + "/send":
+            if method != "POST":
+                raise ApiError(405, "POST only")
+            return 200, await self._send(body)
         if path == PREFIX + "/objects":
             if method != "GET":
                 raise ApiError(405, "GET only (PUT /objects/{name} makes one)")
@@ -300,6 +326,105 @@ class ObjectsApi:
             raise ApiError(503, f"Not sent, nothing changed: {err}") from None
 
 
+    # ─── stations, the network, frames, sending ────────────────────────────
+
+    def _number_arg(self, name: str, default: float | None, low: float, high: float) -> float | None:
+        text = self.query.get(name)
+        if text in (None, ""):
+            return default
+        try:
+            value = float(text)
+        except ValueError:
+            raise ApiError(400, f"{name}: a number") from None
+        if not (math.isfinite(value) and low <= value <= high):
+            raise ApiError(400, f"{name}: {low:g} to {high:g}")
+        return value
+
+    def _analysis(self) -> dict[str, Any]:
+        seconds = self._number_arg("seconds", 3600.0, 60, 30 * 86400)
+        engine = self.engine
+        return netanalysis.analyze(engine.station.heard, str(engine.me), seconds=seconds)
+
+    def _stations(self) -> list[dict[str, Any]]:
+        heard = self.engine.station.heard
+        out = []
+        for row in self._analysis()["rows"]:
+            entry = heard.get(row["call"]) or {}
+            out.append({**netanalysis.json_row(row),
+                        "symbol": (entry.get("symbol_table") or "") + (entry.get("symbol") or ""),
+                        "comment": entry.get("comment") or entry.get("status") or "", "packets": entry.get("count", 0)})
+        return out
+
+    def _network(self) -> dict[str, Any]:
+        a = self._analysis()
+        return {"total": a["total"], "rf_only": a["rf_only"], "counts": a["counts"],
+                "digipeaters": [{"call": c, "stations": n} for c, n in a["digis"]]}
+
+    async def _packets(self) -> dict[str, Any]:
+        log = self.engine.packet_log
+        after = int(self._number_arg("after", 0, 0, 1e15) or 0)
+        wait = self._number_arg("wait", 0, 0, MAX_WAIT) or 0
+        end = time.monotonic() + wait
+        while log.seq <= after and time.monotonic() < end:
+            await asyncio.sleep(0.25)
+        new = [e for e in list(log.entries) if e.seq > after][-PACKETS_MAX:]
+        return {"next": log.seq, "packets": [
+            {"seq": e.seq, "time": _iso(e.time), "out": e.out, "tnc2": packetlog.summary(e.raw), "hex": e.raw.hex()}
+            for e in new]}
+
+    async def _send(self, body: Any) -> dict[str, Any]:
+        """POST /send {"to", "text", "via": radio|internet|both, "path": "OK0DIG,WIDE2-1", "ack": true}."""
+        from .engine import TransmitRefused  # noqa: PLC0415
+
+        engine = self.engine
+        if not engine.config.api_send:
+            raise ApiError(403, "Sending is not allowed: Settings › API › Also send messages and queries")
+        if not isinstance(body, dict):
+            raise ApiError(400, "The body is a JSON object: {\"to\", \"text\"}")
+        unknown = set(body) - {"to", "text", "via", "path", "ack"}
+        if unknown:
+            raise ApiError(400, f"Unknown fields: {', '.join(sorted(unknown))}")
+        to, text = body.get("to"), body.get("text")
+        if not isinstance(to, str) or not isinstance(text, str) or not text.strip():
+            raise ApiError(400, "to and text: texts")
+        try:
+            to = str(Address.parse(to.strip().upper()))
+        except ValueError:
+            raise ApiError(400, f"Not a callsign: {to}") from None
+        via = body.get("via", "both")
+        if via not in ("radio", "internet", "both"):
+            raise ApiError(400, "via: radio, internet or both")
+        ack = body.get("ack", True)
+        if not isinstance(ack, bool):
+            raise ApiError(400, "ack: true or false")
+        hops = body.get("path")
+        path = None
+        if hops not in (None, "", []):
+            if isinstance(hops, str):
+                hops = [h for h in hops.replace(" ", "").split(",") if h]
+            if not isinstance(hops, list) or not all(isinstance(h, str) for h in hops) or len(hops) > MAX_HOPS:
+                raise ApiError(400, f"path: up to {MAX_HOPS} digipeaters, as \"A,B\" or [\"A\", \"B\"]")
+            try:
+                path = [str(Address.parse(h.upper())) for h in hops]
+            except ValueError as err:
+                raise ApiError(400, f"path: {err}") from None
+            if via == "internet":
+                raise ApiError(400, "path is for radio: via radio or both")
+        now = time.monotonic()
+        count, seconds = SEND_LIMIT
+        self.sent_times = [t for t in self.sent_times if now - t < seconds]
+        if len(self.sent_times) >= count:
+            raise ApiError(429, f"At most {count} messages in {int(seconds // 60)} minutes through the API")
+        try:
+            msg = await engine.send_aprs_message(to, text.strip(), via=via, path=path, want_ack=ack)
+        except ValueError as err:
+            raise ApiError(400, str(err)) from None
+        except (TransmitRefused, ConnectionError) as err:
+            raise ApiError(503, f"Not sent: {err}") from None
+        self.sent_times.append(now)
+        return {**msg, "path": ",".join(path) if path else None}
+
+
 # ─── OpenAPI ────────────────────────────────────────────────────────────────
 
 def openapi() -> dict[str, Any]:
@@ -331,19 +456,68 @@ def openapi() -> dict[str, Any]:
         },
     }
     name = {"name": "name", "in": "path", "required": True, "schema": {"type": "string"}}
+    seconds = {"name": "seconds", "in": "query", "description": "how far back (default an hour)",
+               "schema": {"type": "number", "default": 3600, "minimum": 60}}
+    station_schema = {"type": "object", "properties": {
+        "call": {"type": "string"},
+        "category": {"type": "string", "enum": list(netanalysis.CATEGORIES)},
+        "hops": {"type": "integer"}, "digis": {"type": "array", "items": {"type": "string"}},
+        "igate": {"type": ["string", "null"]}, "reply_path": {"type": "string"},
+        "also_internet": {"type": "boolean"}, "last_rf": {"type": ["string", "null"]},
+        "last_is": {"type": ["string", "null"]}, "last_heard": {"type": ["string", "null"]},
+        "lat": {"type": ["number", "null"]}, "lon": {"type": ["number", "null"]}, "path": {"type": "string"},
+        "symbol": {"type": "string"}, "comment": {"type": "string"}, "packets": {"type": "integer"}}}
     one = {"content": {"application/json": {"schema": {"$ref": "#/components/schemas/Object"}}}}
     error = {"description": "error", "content": {"application/json": {"schema": {
         "type": "object", "properties": {"error": {"type": "string"}}}}}}
     return {
         "openapi": "3.1.0",
-        "info": {"title": "APRS & Packet – APRS objects", "version": VERSION,
-                 "description": "Make, change, switch and delete the APRS objects the app sends."},
+        "info": {"title": "APRS & Packet – API", "version": VERSION,
+                 "description": "Make, change, switch and delete the APRS objects the app sends; read the stations "
+                                "heard and how they reach us, follow the frames on the air, and (when Settings "
+                                "allow it) send messages and queries."},
         "servers": [{"url": PREFIX}],
         "components": {"securitySchemes": {"key": {"type": "http", "scheme": "bearer"}},
-                       "schemas": {"Object": obj_schema}},
+                       "schemas": {"Object": obj_schema, "Station": station_schema}},
         "security": [{"key": []}],
         "paths": {
             "/status": {"get": {"summary": "Version, callsign, transmitting", "responses": {"200": {"description": "ok"}}}},
+            "/stations": {"get": {
+                "summary": "The stations heard in the time, each with how it reaches us",
+                "description": "category: direct (our radio, no digipeater), digi (our radio through digipeaters), "
+                               "rf_igate (our radio, but sent out by an iGate from the internet), gated (only from "
+                               "the internet, put there by an iGate that heard it by radio), internet (only from the "
+                               "internet, never on the air). reply_path: the digipeaters back to it. Objects left out.",
+                "parameters": [seconds],
+                "responses": {"200": {"description": "a list", "content": {"application/json": {"schema": {
+                    "type": "array", "items": {"$ref": "#/components/schemas/Station"}}}}}, "400": error}}},
+            "/network": {"get": {
+                "summary": "How many stations reach us which way, and through which digipeaters",
+                "description": "rf_only: direct + digi, the stations still heard with the internet down.",
+                "parameters": [seconds], "responses": {"200": {"description": "ok"}, "400": error}}},
+            "/packets": {"get": {
+                "summary": "The frames heard and sent (raw, as TNC2 text and hex), numbered",
+                "description": "Ask again with after = the answer's next to follow the frequency; wait holds the "
+                               "answer until a new frame comes (long polling).",
+                "parameters": [{"name": "after", "in": "query", "schema": {"type": "integer", "default": 0}},
+                               {"name": "wait", "in": "query",
+                                "schema": {"type": "number", "default": 0, "maximum": MAX_WAIT}}],
+                "responses": {"200": {"description": "{next, packets: [{seq, time, out, tnc2, hex}]}"}}}},
+            "/send": {"post": {
+                "summary": "Send a message or a query (?APRSP, ?APRSS, ?APRSD, ?APRST) to a station",
+                "description": f"Only with Settings › API › Also send messages and queries; at most "
+                               f"{SEND_LIMIT[0]} in {int(SEND_LIMIT[1] // 60)} minutes. Transmitting must be on for "
+                               "radio. path: by radio over these digipeaters instead of the configured path.",
+                "requestBody": {"content": {"application/json": {"schema": {
+                    "type": "object", "required": ["to", "text"],
+                    "properties": {"to": {"type": "string"}, "text": {"type": "string", "maxLength": 67},
+                                   "via": {"type": "string", "enum": ["radio", "internet", "both"],
+                                           "default": "both"},
+                                   "path": {"type": ["string", "array"], "examples": ["OK0DIG,WIDE2-1"]},
+                                   "ack": {"type": "boolean", "default": True,
+                                           "description": "repeated until acknowledged"}}}}}},
+                "responses": {"200": {"description": "sent"}, "400": error, "403": error, "429": error,
+                              "503": error}}},
             "/objects": {"get": {"summary": "All our objects", "responses": {"200": {
                 "description": "a list", "content": {"application/json": {"schema": {
                     "type": "array", "items": {"$ref": "#/components/schemas/Object"}}}}}}}},

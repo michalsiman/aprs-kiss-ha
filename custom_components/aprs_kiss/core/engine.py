@@ -1975,9 +1975,12 @@ class Engine:
     def _on_update(self) -> None:
         self._emit("update")
 
-    async def send_aprs_message(self, to: str, text: str, via: str = "both") -> dict[str, Any]:
+    async def send_aprs_message(self, to: str, text: str, via: str = "both", path: list[str] | None = None,
+                                want_ack: bool = True) -> dict[str, Any]:
+        """A message (repeated until acknowledged, unless want_ack is False); `path`: by radio over these
+        digipeaters instead of the configured path."""
         self._not_in_bbs_mode()
-        msg = await self.station.send_message(to, text, via=via)
+        msg = await self.station.send_message(to, text, want_ack=want_ack, via=via, path=path)
         item = {"direction": "out", "from": str(self.me), "to": msg.to, "text": msg.text, "time": msg.created,
                 "msg_no": msg.msg_id, "via": via}
         self.messages.append(item)

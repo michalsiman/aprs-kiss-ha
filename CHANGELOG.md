@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.15.1] - 2026-12-06 (beta)
+
+Core synced with the app's 2.2.1 beta (network analysis in the core: how the stations reach us by radio or the
+internet; the core's API gains stations, network, packets and send). Nothing changes in Home Assistant's entities.
+
 ## [0.15.0] - 2026-12-05
 
 Stable version: core synced with the app's 2.2.0 (with 0.14.1–0.14.2: the APRS OTA log can be uploaded to QRZ

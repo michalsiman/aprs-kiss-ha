@@ -58,6 +58,7 @@ class OutgoingMessage:
     acked_at: float | None = None
     via: str = "both"  # radio, internet or both
     digipeated_by: str = ""  # the digipeater heard repeating it (before the ack): it is on its way
+    path: list[str] | None = None  # by radio over these digipeaters, not the configured path
 
     def as_dict(self) -> dict[str, Any]:
         return {"id": self.msg_id, "to": self.to, "text": self.text, "state": self.state,
@@ -419,18 +420,20 @@ class Station:
         except (TransmitRefused, ConnectionError) as err:
             _LOGGER.debug("Ack to %s not sent: %s", to, err)
 
-    async def send_message(self, to: str, text: str, want_ack: bool = True, via: str = "both") -> OutgoingMessage:
+    async def send_message(self, to: str, text: str, want_ack: bool = True, via: str = "both",
+                           path: list[str] | None = None) -> OutgoingMessage:
         """Send a message; with an id it is repeated until the recipient acknowledges it.
-        `via`: "radio" (RF only), "internet" (APRS-IS only) or "both"."""
+        `via`: "radio" (RF only), "internet" (APRS-IS only) or "both"; `path`: by radio over these digipeaters."""
         if via not in VIA:
             raise ValueError(f"via must be one of {', '.join(VIA)}")
         to = str(Address.parse(to))
         msg_id = aprs.message_id(self._next_msg_number()) if want_ack else ""
         if self.ascii_messages:
             text = aprs.plain_ascii(text)
-        msg = OutgoingMessage(msg_id or f"noack-{time.time():.0f}", to, aprs.clean_text(text, aprs.MAX_MESSAGE_TEXT), time.time(), via=via)
+        msg = OutgoingMessage(msg_id or f"noack-{time.time():.0f}", to, aprs.clean_text(text, aprs.MAX_MESSAGE_TEXT), time.time(), via=via,
+                              path=path)
         info = aprs.message(to, msg.text, msg_id or None)
-        await self.send_info(info, **VIA[via])
+        await self.send_info(info, **VIA[via], path=path)
         msg.tries = 1
         if want_ack:
             self.outgoing[msg.msg_id] = msg
@@ -449,7 +452,7 @@ class Station:
             if msg.state != "pending":
                 break
             try:
-                await self.send_info(info, **VIA[msg.via])
+                await self.send_info(info, **VIA[msg.via], path=msg.path)
                 msg.tries += 1
             except (TransmitRefused, ConnectionError) as err:
                 _LOGGER.debug("Retry of message %s not sent: %s", msg.msg_id, err)
