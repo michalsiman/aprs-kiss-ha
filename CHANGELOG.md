@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.18.0] - 2026-12-06
+
+Stable version: core synced with the app's 2.5.0 (with 0.17.1–0.17.2: MesNet on Python 3.10, the station filter's
+rules). Nothing changes in Home Assistant's entities.
+
 ## [0.17.2] - 2026-12-06 (beta)
 
 Core synced with the app's 2.4.2 beta (the station filter's rules: sources and types; an old map filter setting
