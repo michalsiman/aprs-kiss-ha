@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.16.0] - 2026-12-06
+
+Stable version: core synced with the app's 2.3.0 (with 0.15.1–0.15.2: network analysis and the extended API in the
+core, the MesNet chat in the core so MesNet frames no longer show up as APRS stations). Nothing changes in Home
+Assistant's entities.
+
 ## [0.15.2] - 2026-12-06 (beta)
 
 Core synced with the app's 2.2.2 beta (the MesNet chat in the core; MesNet frames no longer show up as APRS

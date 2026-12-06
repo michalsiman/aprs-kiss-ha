@@ -16,6 +16,10 @@ A direct message is repeated until acknowledged, three times at most (7–9 s ap
 a message heard again within 10 minutes is acknowledged but not shown twice. Messages to CQ or a group are not
 acknowledged. A station is the same whatever its SSID (OK1SIM-7 gets what is sent to OK1SIM). Emoji travel as short
 ASCII codes (":)", "<3", ":+1:").
+
+An independent implementation, not developed or endorsed by IA5KRO; compatibility with HAM Radio Control "as is",
+without any guarantee (agreed with the author, 6 Dec 2026). Our acks never carry the flags byte: its bit 0 says
+"robust modes supported", which we are not. Unknown flags and extra bytes at the end of a frame are ignored.
 """
 
 from __future__ import annotations
