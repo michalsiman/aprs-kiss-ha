@@ -21,7 +21,7 @@ from .ax25 import Address
 _LOGGER = logging.getLogger(__name__)
 
 APP_NAME = "aprs-kiss"
-VERSION = "2.4.1"
+VERSION = "2.4.2"
 # A beta (a pre-release on GitHub, tag vX.Y.Z-beta): betas take the next patch numbers (1.0.1, 1.0.2 …),
 # the next stable release a higher minor one (1.1.0), so updating always goes up.
 BETA = True
@@ -154,7 +154,10 @@ class Config:
     map_radar: bool = False  # weather radar over the online map (NEXRAD in the US, LibreWXR elsewhere)
     map_max_age_min: int = 120  # the map and the station list show stations heard in the last … minutes (0 = all)
     map_objects: bool = True  # APRS objects on the map (the filter's "Show objects"); off hides them all
-    map_filters: str = ""  # the map shows only these kinds of stations ("weather,moving,road"); empty = all
+    map_filters: str = ""  # before 2.5: the map showed only these kinds ("weather,road"); read once into hidden_types
+    # the filter shared by the map and the station list (mapfilter.py): what is hidden; empty = everything shown
+    hidden_types: str = ""  # "weather,digi,other"…
+    hidden_sources: str = ""  # "igate,tak_net"… (stations from the internet: show_internet)
     map_tools_hidden: bool = False  # the map's button bar folded into one gear button
     map_online: str = "osm"  # the online map: "osm" (OpenStreetMap) or "otm" (OpenTopoMap: contours, hill shading)
     map_offline: bool = False  # the bundled offline map (borders, cities) instead of OpenStreetMap tiles
@@ -273,6 +276,8 @@ class Config:
         if self.tracker_mode not in ("fixed", "smart"):
             self.tracker_mode = "fixed"
         self.map_filters = mapfilter.join(mapfilter.parse(self.map_filters))
+        self.hidden_types = mapfilter.join_types(mapfilter.parse_types(self.hidden_types))
+        self.hidden_sources = mapfilter.join_sources(mapfilter.parse_sources(self.hidden_sources))
         self.map_rf_km = max(0, int(self.map_rf_km or 0))
         if self.map_online not in ("osm", "otm"):
             self.map_online = "osm"
@@ -397,6 +402,10 @@ class Config:
             except (TypeError, ValueError):
                 value = default
             setattr(out, f.name, value)
+        if out.map_filters and "hidden_types" not in data:
+            # saved before the shared filter: "show only these kinds" becomes "hide the other types"
+            out.hidden_types = mapfilter.join_types(mapfilter.from_kinds(mapfilter.parse(out.map_filters)))
+        out.map_filters = ""
         return out
 
 
