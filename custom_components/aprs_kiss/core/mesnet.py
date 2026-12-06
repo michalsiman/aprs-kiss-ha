@@ -1,7 +1,8 @@
 """MesNet: keyboard chat over the air, compatible with HAM Radio Control by IA5KRO (its MesNet digital mode).
 
-Written from the published technical manual (MesNet-Manuale-Tecnico, HAM Radio Control 2.1.20, 2 Dec 2026), not
-from its code. Every MesNet frame is an ordinary AX.25 UI frame (PID F0) whose information field starts with 0x1E,
+Follows the MesNet protocol specification 1.0 by IA5KRO Alessandro (CC BY 4.0,
+https://github.com/ia5krohrc/mesnet-protocol), first written from his technical manual; none of HAM Radio Control's
+code. Every MesNet frame is an ordinary AX.25 UI frame (PID F0) whose information field starts with 0x1E,
 then a type letter and its payload; at 1200 Bd (AFSK 1200/2200 Hz, FM) and 300 Bd (AFSK 1600/1800 Hz, HF SSB) any
 KISS TNC sends and receives them. (Its robust 4-FSK 62 Bd mode needs its own modem: not through a TNC.)
 
