@@ -8,8 +8,10 @@ Sources (sources_of): where a station was heard. A station is shown while any of
 - tak_rf: a TAK user over the radio (TAK, UV-CORE).
 
 Types (type_of): what a station is, exactly one each, so hiding a type is predictable. The first that fits:
-- road: traffic incidents and road trouble (crash, emergency, work zone, flooding, fog, snow and ice),
-  mostly objects put on APRS-IS by traffic-info gateways;
+- road ("Warnings"): traffic incidents and road trouble (crash, emergency, work zone, flooding, fog, snow and
+  ice), mostly objects put on APRS-IS by traffic-info gateways; and the weather service's warnings drawn as an
+  area (a multiline object: a tornado, a storm, a flood) – a storm's object reports the storm's motion, and is
+  not a moving station;
 - weather: weather stations (a weather report, or the weather symbol);
 - repeater: repeaters (the repeater symbol, or a frequency with offset or tone; see repeater.py);
 - digi: digipeaters and iGates / gateways (their symbols);
@@ -24,7 +26,8 @@ All shown by default: Config.hidden_sources and Config.hidden_types list what is
 "show only these kinds", Config.map_filters: from_kinds turns such a saved choice into hidden types.)
 
 And how far (in_reach): stations heard on the radio up to RF_KM (0 = no limit, the default); stations
-only from the internet up to the APRS-IS radius (the server is asked for that area too).
+only from the internet up to the APRS-IS radius (the server is asked for that area too). An area (a weather
+warning's polygon) is shown however far it is: the weather service's warnings are worth seeing wherever they are.
 """
 
 from __future__ import annotations
@@ -102,6 +105,11 @@ def is_road(entry: dict[str, Any]) -> bool:
     return _alternate(entry.get("symbol_table")) and (entry.get("symbol") or "") in ROAD_ALTERNATE
 
 
+def is_warning_area(entry: dict[str, Any]) -> bool:
+    """A weather warning with its area (an NWS server's multiline object): under Warnings, whatever its symbol."""
+    return len((entry.get("shape") or {}).get("points") or ()) >= 2
+
+
 def is_moving(entry: dict[str, Any], now: float, new_counts: bool = True) -> bool:
     """Moved lately (the track has a new place), or says it drives; or too new to know yet."""
     track = entry.get("track") or ()
@@ -122,7 +130,7 @@ def type_of(entry: dict[str, Any], now: float) -> str | None:
     """The station's one type (TYPES); None for a TAK user (no type: only its source hides it)."""
     if "tak" in entry:
         return None
-    if is_road(entry):
+    if is_road(entry) or is_warning_area(entry):
         return "road"
     if is_weather(entry):
         return "weather"
@@ -169,4 +177,6 @@ def in_reach(entry: dict[str, Any], here: tuple[float, float] | None, is_km: int
     limit = rf_km if entry.get("last_rf") else is_km
     if not limit or here is None or entry.get("latitude") is None or entry.get("longitude") is None:
         return True
+    if len((entry.get("shape") or {}).get("points") or ()) >= 3:
+        return True  # an area (a weather warning's polygon): shown however far it is
     return distance_m(here[0], here[1], entry["latitude"], entry["longitude"]) <= limit * 1000

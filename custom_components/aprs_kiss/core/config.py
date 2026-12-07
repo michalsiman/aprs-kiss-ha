@@ -21,7 +21,7 @@ from .ax25 import Address
 _LOGGER = logging.getLogger(__name__)
 
 APP_NAME = "aprs-kiss"
-VERSION = "2.5.1"
+VERSION = "2.5.2"
 # A beta (a pre-release on GitHub, tag vX.Y.Z-beta): betas take the next patch numbers (1.0.1, 1.0.2 …),
 # the next stable release a higher minor one (1.1.0), so updating always goes up.
 BETA = True
@@ -152,6 +152,8 @@ class Config:
     map_packet_ways: bool = False  # map: a packet heard through digipeaters draws its way for a few seconds
     map_spread: bool = True  # zoomed in (500 m): markers that would cover each other spread out, a grey line to the place
     map_wx_shapes: bool = True  # weather warnings' areas (multiline objects) drawn on the map
+    nws_alerts: bool = True  # the US weather service's alerts (NWS-WARN …): judged and drawn by their areas
+    alert_opacity: int = 15  # how strongly warning areas are filled on the map (per cent, 0–60)
     map_count: bool = True  # under the map's buttons: how many stations are on the map
     map_weather: bool = True  # the map's corner shows the temperature from the weather stations around us
     map_radar: bool = False  # weather radar over the online map (NEXRAD in the US, LibreWXR elsewhere)
@@ -290,6 +292,7 @@ class Config:
             self.mic_e_status = "en_route"
         self.position_ambiguity = min(4, max(0, int(self.position_ambiguity or 0)))
         self.bulletin_km = max(0, int(self.bulletin_km or 0))
+        self.alert_opacity = min(60, max(0, int(self.alert_opacity if self.alert_opacity is not None else 15)))
         if self.telemetry_via not in ("", "internet", "radio", "both"):
             self.telemetry_via = ""
         minutes = int(self.telemetry_minutes or 20)

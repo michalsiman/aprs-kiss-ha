@@ -36,6 +36,7 @@ from . import aprsfi
 from . import direwolf
 from . import locgrid, logupload, mesnet, ota, queries, thursday, watch
 from . import bulletins as bln
+from . import nwsalert, nwsareas
 from . import objects as objects_mod
 from . import objects_api
 from .hearing import Hearing
@@ -145,6 +146,10 @@ class Engine:
     def __init__(self, config: Config, data_folder: Path | None = None) -> None:
         self.config = config
         self._folder = data_folder
+        # where the weather alerts' areas are (downloaded when the first alert with areas arrives)
+        self.nws_areas = nwsareas.Areas((data_folder or data_dir()) / nwsareas.CACHE_NAME, nwsareas.BUNDLED)
+        self._nws_tried = 0.0  # the last download of the areas (a failed one waits nwsareas.RETRY_AFTER)
+        self._nws_read = False  # the areas read in the background already
         self._listeners: list[Listener] = []
         self._msg_counter = 0
         self.messages_deleted: dict[str, float] = {}  # conversations deleted: when (aprs.fi must not bring them back)
@@ -333,10 +338,19 @@ class Engine:
 
     def _is_area(self) -> str:
         """APRS-IS filter: the stations within the chosen radius of where we are (the GPS fix or the
-        position typed in). Without it the server sends nothing but our own traffic."""
+        position typed in). Without it the server sends nothing but our own traffic.
+
+        With the weather alerts on, the weather service's alert messages too (g/NWS*: addressed to NWS-WARN,
+        NWS_WARN, …; t/n brings only the warnings drawn as areas, and an area filter none – they carry no
+        position). Also added to a filter typed in, unless it asks for them already. Only while we are in or
+        near the US (nwsalert.near_us): elsewhere they would be thousands of alerts for places far away."""
         if self.config.aprsis_filter:  # typed in whole (Settings › APRS-IS): sent as it is, never moved
             self._is_center = None
-            return self.config.aprsis_filter
+            typed = self.config.aprsis_filter.strip()
+            asked = any(t.upper().startswith("G/") and "NWS" in t.upper() for t in typed.split())
+            if self._want_nws() and not asked:
+                typed = f"{typed} g/NWS*"
+            return typed
         radius = int(self.config.aprsis_radius_km or 0)
         here = self.my_position()
         self._is_center = None  # not yet known: the first fix sets the area (a stale one would block that)
@@ -345,7 +359,17 @@ class Engine:
         self._is_center = here
         # g/BLN*: the bulletins too (they carry no position, the area alone leaves them out); the board
         # shows only those from stations within its distance
-        return f"r/{here[0]:.3f}/{here[1]:.3f}/{radius} g/BLN*"
+        return f"r/{here[0]:.3f}/{here[1]:.3f}/{radius} g/BLN*{'/NWS*' if self._want_nws(here) else ''}"
+
+    def _want_nws(self, here: tuple[float, float] | None = None) -> bool:
+        """Ask APRS-IS for the weather service's alerts: on, and we are in or near the US."""
+        here = here or self.my_position()
+        return bool(self.config.nws_alerts and here and nwsalert.near_us(*here))
+
+    def refresh_is_filter(self) -> None:
+        """The APRS-IS filter sent again (the weather alerts switched on or off): at once, no reconnecting."""
+        if self.aprsis:
+            self.aprsis.set_filter(self._is_area())
 
     def set_is_radius(self, km: int) -> None:
         """Chosen on the map: the server is asked for the new area at once (no reconnecting)."""
@@ -772,6 +796,8 @@ class Engine:
                 if e.get("kind") in ("data", "in") and time.time() - e.get("time", 0) < ota.MAX_OP_MINUTES * 60:
                     self._ota_read(e.get("text", ""), e.get("time", 0))
             self.board.load(stored.get("bulletins"))
+            if self.config.nws_alerts and any((e.get("alert") or {}).get("areas") for e in self.board.heard):
+                self._want_nws_areas()
             self.objects.load(stored.get("objects"))
             self.mesnet.load(stored.get("mesnet"))
             # the stations heard in the last day, back on the map after a restart or an update
@@ -1468,25 +1494,106 @@ class Engine:
         item = bln.from_packet(packet)
         if not item or item["from"] == str(self.me).upper():
             return
+        if not self.config.nws_alerts and item.get("alert"):  # alerts off: an ordinary bulletin
+            item = {k: v for k, v in item.items() if k not in ("alert", "key")}
         entry = self.board.add(item, packet.get("received_at") or time.time(), via,
                                self._distance_to(item["from"]).get("km"))
+        if (item.get("alert") or {}).get("areas"):
+            self._want_nws_areas()
         if entry:
             self._wake_bulletin()
             self._schedule_save()
             self._emit("bulletin", {"entry": entry})
 
+    def _want_nws_areas(self) -> None:
+        """The alerts' areas: the copy there is read in the background (the downloaded one, else the app's
+        own), and a fresh one downloaded when that copy is a month old."""
+        folder = self._folder or data_dir()
+        now = time.time()
+        if not self._nws_read:  # the copy there is (downloaded, else the app's own): read now, not when drawn
+            self._nws_read = True
+            self._spawn(self._read_nws_areas())
+        if nwsareas.due(folder, now, self.nws_areas.fallback) and now - self._nws_tried >= nwsareas.RETRY_AFTER:
+            self._nws_tried = now
+            self._spawn(self._fetch_nws_areas(folder))
+
+    async def _fetch_nws_areas(self, folder: Path) -> None:
+        try:
+            await asyncio.to_thread(nwsareas.fetch, folder, f"aprs-kiss/{VERSION}")
+        except (OSError, ValueError, EOFError) as err:
+            _LOGGER.debug("Weather alert areas not downloaded: %s", err)
+            return
+        self.nws_areas.reload()
+        await self._read_nws_areas()
+
+    async def _read_nws_areas(self) -> None:
+        await asyncio.to_thread(len, self.nws_areas)
+        self._emit("bulletin", {})  # the board and the map judge and draw the alerts by their areas now
+
+    def _alert_km(self, entry: dict[str, Any]) -> float | None:
+        """How far a weather alert's nearest area is (0: we are in it); None: not known (no areas, no copy of
+        them yet, no position of ours)."""
+        areas = (entry.get("alert") or {}).get("areas")
+        here = self.my_position()
+        if not areas or not here or not self.config.nws_alerts or not self.nws_areas.loaded:
+            return None
+        return self.nws_areas.km_to(areas, *here)
+
+    def _alert_nowhere(self, entry: dict[str, Any]) -> bool:
+        """A weather alert with areas, none of them in the outlines read (marine and fire zones are not):
+        not shown within a distance – from the internet it may be from anywhere in the US."""
+        areas = (entry.get("alert") or {}).get("areas")
+        return bool(areas and self.config.nws_alerts and self.nws_areas.loaded and len(self.nws_areas)
+                    and not any(code in self.nws_areas for code in areas))
+
     def bulletins_shown(self) -> list[dict[str, Any]]:
         """The bulletins within the board's distance (Settings: bulletin_km), newest first; the distance
-        looked up again (the sender's position may have come after its bulletin)."""
+        looked up again (the sender's position may have come after its bulletin). A weather alert: how far
+        its areas are, when they are known."""
         limit = int(self.config.bulletin_km or 0)
         out = []
         for e in sorted(self.board.heard, key=lambda e: e.get("time", 0), reverse=True):
-            km = self._distance_to(e["from"]).get("km")
+            km = self._alert_km(e)
+            if km is None:
+                if limit and e.get("via") != "radio" and self._alert_nowhere(e):
+                    continue  # its areas not in the outlines (marine zones): where it is is not known
+                km = self._distance_to(e["from"]).get("km")
             if km is not None:
                 e["km"] = km
             if self.board.shown(e, limit):
                 out.append(e)
         return out
+
+    def alerts_on_map(self, now: float | None = None) -> list[dict[str, Any]]:
+        """The weather alerts to draw: those on the board (within its distance) that are warnings, watches or
+        advisories (not a cancel, not a test), not ended, with areas we know the outline of. Each the board's
+        entry; their areas' outlines are in nws_areas."""
+        if not self.config.nws_alerts or not self.nws_areas.loaded:
+            return []
+        now = time.time() if now is None else now
+        out = []
+        for e in self.bulletins_shown():
+            alert = e.get("alert") or {}
+            if (alert.get("level") in ("warn", "watch", "advisory") and not bln.ended(e, now)
+                    and any(self.nws_areas.rings(code) for code in alert.get("areas", ()))):
+                out.append(e)
+        return out
+
+    def weather_alerts(self) -> int:
+        """How many weather service alerts (NWS-…) are on the board."""
+        return sum(1 for e in self.board.heard if e.get("kind") == "nws")
+
+    def clear_alerts(self) -> int:
+        """All weather service alerts off the board and the map (Settings › Weather alerts). Those still in
+        effect come back when their sender repeats them; the cancels heard are kept, so a cancelled one does
+        not. Returns how many."""
+        n = self.weather_alerts()
+        _LOGGER.info("Weather alerts cleared: %d", n)
+        self.board.heard = [e for e in self.board.heard if e.get("kind") != "nws"]
+        if n:
+            self._schedule_save()
+            self._emit("bulletin", {})
+        return n
 
     def bulletins_unread(self) -> int:
         return sum(1 for e in self.bulletins_shown() if not e.get("read"))
@@ -1527,8 +1634,8 @@ class Engine:
         self._emit("bulletin", {})
         self._on_update()
 
-    def delete_bulletin(self, sender: str, addr: str) -> None:
-        self.board.remove(sender, addr)
+    def delete_bulletin(self, sender: str, addr: str, key: str | None = None) -> None:
+        self.board.remove(sender, addr, key)
         self._schedule_save()
         self._emit("bulletin", {})
 

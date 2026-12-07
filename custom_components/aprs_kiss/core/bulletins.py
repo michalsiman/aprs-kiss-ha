@@ -4,15 +4,23 @@ The addressee says what it is: BLN0–BLN9 a bulletin (news for the next few hou
 announcement (something coming, kept for days), BLNn plus up to five characters a bulletin to a group
 ("BLN1WX", "BLN2CLUB"), NWS-… a weather service alert. The sender repeats it – often at first, then
 less often – because nobody confirms it; a newer text with the same addressee replaces the older one.
+
+A weather alert (nwsalert.py) is one per sender, kind and areas – one sender has several warnings out at
+once, all to NWS-WARN. It leaves the board when it ends or is cancelled. Where it is: the areas, not the
+sender (a name like HUNTOR, with no position) – so while the sender's position is not known it is shown
+whatever the board's distance.
 """
 
 from __future__ import annotations
 
+import logging
 import re
 import time
 from typing import Any
 
-from . import aprs
+from . import aprs, nwsalert
+
+_LOGGER = logging.getLogger(__name__)
 
 LINES = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 GROUP_RE = re.compile(r"[A-Z0-9]{0,5}")
@@ -61,15 +69,49 @@ def from_packet(packet: dict[str, Any]) -> dict[str, Any] | None:
             return None
         addr = f"BLN{line}{group}"
     elif fmt == "message" and kind_of(packet.get("addresse") or "") == "nws":
-        addr, line, group = packet["addresse"].strip().upper(), "", ""
+        addr, line, group = nws_addressee(packet["addresse"]), "", ""
     else:
         return None
     sender = str(packet.get("from") or "").upper()
     text = aprs.fix_mojibake(str(packet.get("message_text") or "")).strip()
     if not sender or not text:
         return None
+    alert = nwsalert.parse(addr, text, packet.get("received_at")) if kind_of(addr) == "nws" else None
     text = re.sub(r"\{[A-Za-z0-9]{1,5}\}?$", "", text).rstrip()  # a message number some senders add anyway
-    return {"from": sender, "addressee": addr, "kind": kind_of(addr), "line": line, "group": group, "text": text}
+    item = {"from": sender, "addressee": addr, "kind": kind_of(addr), "line": line, "group": group, "text": text}
+    if alert:
+        item["alert"] = alert
+        item["key"] = f"{addr}|{nwsalert.key(alert)}"
+    return item
+
+
+def nws_addressee(addr: str) -> str:
+    """NWS_WARN and NWS-WARN are one: the same alerts reach APRS-IS in both forms (the underscore marks the
+    compressed area list, which is read either way), so they are kept as one, NWS-WARN."""
+    addr = addr.strip().upper()
+    return "NWS-" + addr[4:] if addr.startswith("NWS_") else addr
+
+
+def key_of(entry: dict[str, Any]) -> str:
+    """What tells one bulletin of a sender from another: the addressee (a weather alert: its kind and areas too)."""
+    return entry.get("key") or entry["addressee"]
+
+
+def ended(entry: dict[str, Any], now: float) -> bool:
+    """A weather alert whose end time has passed."""
+    ends = (entry.get("alert") or {}).get("ends")
+    return bool(ends) and ends <= now
+
+
+def _about(entry: dict[str, Any], now: float) -> str:
+    """A weather alert in one line for the log: sender, addressee, kind, areas, when it ends, when last heard."""
+    alert = entry.get("alert") or {}
+    ends = alert.get("ends")
+    return (f"{entry.get('from')} {entry.get('addressee')} {alert.get('kind', '') or '-'} "
+            f"{len(alert.get('areas', ()))} areas, ends "
+            f"{time.strftime('%d %H:%MZ', time.gmtime(ends)) + (' (guessed)' if alert.get('guessed') else '') if ends else '-'}"
+            f", heard {int((now - entry.get('last', entry.get('time', now))) // 60)} min ago, now "
+            f"{time.strftime('%d %H:%M:%SZ', time.gmtime(now))}")
 
 
 class Board:
@@ -78,14 +120,29 @@ class Board:
     def __init__(self) -> None:
         self.heard: list[dict[str, Any]] = []
         self.mine: list[dict[str, Any]] = []
+        # the weather alerts' cancels heard (the cancel's alert, its sender, until when it counts): a copy of
+        # the alert heard later (senders repeat them) must not bring a cancelled area back
+        self.cancels: list[dict[str, Any]] = []
 
     # ─── heard ───────────────────────────────────────────────────────────
 
     def add(self, item: dict[str, Any], now: float, via: str, km: float | None = None) -> dict[str, Any] | None:
         """A bulletin heard; returns the entry when it is new or its text changed (worth showing), else None
-        (a repeat: only its time moves)."""
+        (a repeat: only its time moves). A weather alert's cancel ends the alerts it names in its areas (the
+        alert leaves the board when none of its areas is left); an alert heard after its cancel keeps only
+        the areas not cancelled (None when there are none)."""
+        alert = item.get("alert")
+        if alert and alert.get("level") == "cancel":
+            self._cancel(item, now)
+        elif alert and alert.get("areas"):
+            left = self._not_cancelled(item["from"], alert)
+            if not left:
+                return None  # all its areas cancelled already: a late copy
+            if left != alert["areas"]:
+                alert = {**alert, "areas": left}
+                item = {**item, "alert": alert}  # its key stays the full one: its next copies find it
         for e in self.heard:
-            if e["from"] == item["from"] and e["addressee"] == item["addressee"]:
+            if e["from"] == item["from"] and key_of(e) == key_of(item):
                 e["last"], e["count"] = now, e.get("count", 1) + 1
                 if via == "radio":
                     e["via"] = "radio"  # heard by radio once: it is local
@@ -94,6 +151,8 @@ class Board:
                 if e["text"] == item["text"]:
                     return None
                 e.update(text=item["text"], time=now, read=False)
+                if alert:
+                    e["alert"] = alert
                 self.heard.remove(e)
                 self.heard.append(e)
                 return e
@@ -101,28 +160,65 @@ class Board:
         if km is not None:
             entry["km"] = km
         self.heard.append(entry)
+        if entry.get("kind") == "nws":
+            _LOGGER.info("Weather alert in: %s", _about(entry, now))
         del self.heard[:-MAX_KEPT]
         return entry
 
+    def _cancel(self, item: dict[str, Any], now: float) -> None:
+        cancel = item["alert"]
+        self.cancels.append({"from": item["from"], "alert": cancel,
+                             "until": max(cancel.get("ends") or 0, now + nwsalert.NO_END_LASTS)})
+        keep = []
+        for e in self.heard:
+            alert = e.get("alert")
+            if alert and e["from"] == item["from"] and nwsalert.cancels(cancel, alert):
+                left = [a for a in alert["areas"] if a not in cancel["areas"]]
+                if not left:
+                    _LOGGER.info("Weather alert cancelled: %s", _about(e, now))
+                    continue  # all its areas cancelled: off the board
+                e["alert"] = {**alert, "areas": left}
+            keep.append(e)
+        self.heard = keep
+
+    def _not_cancelled(self, sender: str, alert: dict[str, Any]) -> list[str]:
+        gone = {a for c in self.cancels if c["from"] == sender and nwsalert.cancels(c["alert"], alert)
+                for a in c["alert"]["areas"]}
+        return [a for a in alert["areas"] if a not in gone]
+
     def expire(self, now: float) -> bool:
-        keep = [e for e in self.heard if now - e.get("last", e.get("time", 0)) < KEEP_SECONDS.get(e.get("kind"), 43200)]
+        keep = [e for e in self.heard if now - e.get("last", e.get("time", 0)) < KEEP_SECONDS.get(e.get("kind"), 43200)
+                and not ended(e, now)]
+        if len(keep) != len(self.heard):
+            for e in self.heard:
+                if e.get("kind") == "nws" and not any(k is e for k in keep):
+                    _LOGGER.info("Weather alert expired (%s): %s", "ended" if ended(e, now) else "not heard again",
+                                 _about(e, now))
         changed = len(keep) != len(self.heard)
         self.heard = keep
         mine = [m for m in self.mine if m.get("until", 0) > now]
         changed |= len(mine) != len(self.mine)
         self.mine = mine
+        self.cancels = [c for c in self.cancels if c.get("until", 0) > now]
         return changed
 
-    def remove(self, sender: str, addr: str) -> None:
-        self.heard = [e for e in self.heard if not (e["from"] == sender and e["addressee"] == addr)]
+    def remove(self, sender: str, addr: str, key: str | None = None) -> None:
+        """That sender's bulletin to `addr` (`key`: only that weather alert)."""
+        if addr.upper().startswith("NWS"):
+            _LOGGER.info("Weather alert deleted: %s %s %s", sender, addr, key or "")
+        self.heard = [e for e in self.heard if not (e["from"] == sender and e["addressee"] == addr
+                                                    and (key is None or key_of(e) == key))]
 
     @staticmethod
     def shown(entry: dict[str, Any], km_limit: int) -> bool:
         """On the board with this distance limit (0 = all): heard by radio – near by nature – or the sender
-        known to be within the limit."""
+        known to be within the limit. A weather alert from a sender with no known position: shown (where it is
+        are its areas)."""
         if not km_limit or entry.get("via") == "radio":
             return True
         km = entry.get("km")
+        if km is None and entry.get("kind") == "nws":
+            return True
         return km is not None and km <= km_limit
 
     def unread(self, km_limit: int) -> int:
@@ -176,10 +272,25 @@ class Board:
     # ─── storage ─────────────────────────────────────────────────────────
 
     def state(self) -> dict[str, Any]:
-        return {"heard": list(self.heard), "mine": list(self.mine)}
+        return {"heard": list(self.heard), "mine": list(self.mine), "cancels": list(self.cancels)}
 
     def load(self, stored: dict[str, Any] | None, now: float | None = None) -> None:
         stored = stored or {}
-        self.heard = [e for e in stored.get("heard", []) if isinstance(e, dict) and e.get("from")]
+        self.heard = []
+        for e in stored.get("heard", []):
+            if not (isinstance(e, dict) and e.get("from")):
+                continue
+            if e.get("kind") == "nws":
+                if str(e.get("addressee", "")).upper().startswith("NWS_"):
+                    # kept twice by the first versions (NWS_WARN and NWS-WARN): one, as heard now
+                    addr = nws_addressee(e["addressee"])
+                    e = {**e, "addressee": addr}
+                    if e.get("alert"):
+                        e["key"] = f"{addr}|{nwsalert.key(e['alert'])}"
+                if any(o["from"] == e["from"] and key_of(o) == key_of(e) for o in self.heard):
+                    continue
+            self.heard.append(e)
         self.mine = [m for m in stored.get("mine", []) if isinstance(m, dict) and m.get("addressee")]
+        self.cancels = [c for c in stored.get("cancels", []) if isinstance(c, dict) and c.get("from")
+                        and isinstance(c.get("alert"), dict)]
         self.expire(time.time() if now is None else now)
