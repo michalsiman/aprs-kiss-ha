@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from . import aprs as aprs_build
+from . import aprsfi
 from . import direwolf
 from . import locgrid, logupload, mesnet, ota, queries, thursday, watch
 from . import bulletins as bln
@@ -51,6 +52,7 @@ from .gps import GpsFix, GpsReader, PushedGps
 from .config import MIN_BEACON_MINUTES, VERSION, Config, data_dir, load_heard, load_state, save_heard, save_state
 from .connection import KissConnection, TncSettings
 from .parser import parse
+from .services import SERVICES
 from .session import CONNECT_ATTEMPTS, CONNECTED, CONNECTING, DISCONNECTED, Session
 from .station import VIA as STATION_VIA
 from . import telemetry
@@ -79,6 +81,10 @@ TERMINAL_LINES = 2000
 MESSAGE_HISTORY = 500
 CHAT_LINES = 500
 CHAT_DUPLICATE_SECONDS = 30
+# aprs.fi history: asked by itself (at the start, back on screen, Messages opened) no sooner than this after the
+# last time; after failures the wait doubles up to the longest
+APRSFI_EVERY = 10 * 60
+APRSFI_LONGEST = 60 * 60
 # A station counts as local (for gating internet messages to RF) if heard on RF this recently.
 LOCAL_SECONDS = 1800
 SAVE_DELAY = 5.0
@@ -141,6 +147,12 @@ class Engine:
         self._folder = data_folder
         self._listeners: list[Listener] = []
         self._msg_counter = 0
+        self.messages_deleted: dict[str, float] = {}  # conversations deleted: when (aprs.fi must not bring them back)
+        self.aprsfi_synced = 0.0  # message history last fetched from aprs.fi (0: never)
+        self._aprsfi_asked: dict[str, float] = {}  # "" (all) or a conversation: when last asked by itself
+        self._aprsfi_fails = 0
+        self.aprsfi_error = ""  # why the last fetch from aprs.fi failed ("" after one that worked): shown to the user
+        self._aprsfi_lock = asyncio.Lock()
         self.messages: deque[dict[str, Any]] = deque(maxlen=MESSAGE_HISTORY)
         self.monitor: deque[str] = deque(maxlen=MONITOR_LINES)
         self.packet_log = packetlog.PacketLog()  # the raw frames, for the packet log (hex) and a capture file
@@ -742,6 +754,8 @@ class Engine:
                 ordered = sorted(self.thursday, key=lambda e: e.get("time", 0))
                 self.thursday.clear()
                 self.thursday.extend(ordered)
+            self.messages_deleted = dict(stored.get("messages_deleted") or {})
+            self.aprsfi_synced = float(stored.get("aprsfi_synced", 0) or 0)
             self.thursday_joined = float(stored.get("thursday_joined", 0) or 0)
             self.thursday_cq = float(stored.get("thursday_cq", 0) or 0)
             self.ota.extend(stored.get("ota", []))
@@ -801,6 +815,7 @@ class Engine:
                 _LOGGER.warning("TAK on the network not started: %s", err)
         if self.tak_mode:
             self._tak_task = asyncio.create_task(self._tak_loop(), name="aprs_kiss_tak")
+        self.aprsfi_wanted()
         self._on_update()
 
     async def stop(self) -> None:
@@ -908,7 +923,8 @@ class Engine:
                 "thursday_joined": self.thursday_joined, "thursday_cq": self.thursday_cq,
                 "ota": list(self.ota), "ota_state": self.ota_state.as_dict(), "ota_log": self.ota_log,
                 "ota_awards": self.ota_awards, "ota_seen": self.ota_seen, "bulletins": self.board.state(), "objects": self.objects.state(),
-                "telemetry_seq": self.telemetry.seq, "mesnet": self.mesnet.state()}
+                "telemetry_seq": self.telemetry.seq, "messages_deleted": self.messages_deleted,
+                "aprsfi_synced": self.aprsfi_synced, "mesnet": self.mesnet.state()}
 
     def _schedule_save(self) -> None:
         if self._save_handle:
@@ -1427,6 +1443,8 @@ class Engine:
         item = {"direction": "in", "from": message["from"], "to": str(self.me), "text": message["text"],
                 "time": message["received_at"], "msg_no": message.get("msg_no"), "via": message.get("via")}
         item.update(self._distance_to(message["from"]))  # how far the sender was when the message came
+        for old in [m for m in self.messages if m.get("via") == aprsfi.VIA and aprsfi.same(m, item, self._same_window())]:
+            self.messages.remove(old)  # fetched from aprs.fi, now heard here too: the live copy says more
         self.messages.append(item)
         self._schedule_save()
         self._emit("message", message)
@@ -2006,6 +2024,7 @@ class Engine:
         gone = len(self.messages) - len(keep)
         self.messages = deque(keep, maxlen=MESSAGE_HISTORY)
         if gone:
+            self.messages_deleted[call] = time.time()
             self._schedule_save()
             self._on_update()
         return gone
@@ -2018,6 +2037,103 @@ class Engine:
         """Our message's delivery: its state, tries and the digipeater that repeated it."""
         msg = self.station.outgoing.get(str(msg_no)) if msg_no else None
         return msg.as_dict() | {"shown": msg.shown_state} if msg else None
+
+    # ─── message history from aprs.fi ─────────────────────────────────────
+
+    @property
+    def aprsfi_on(self) -> bool:
+        return bool(self.config.aprsfi_key and self.config.configured and not self.exclusive_mode)
+
+    def _same_window(self) -> float:
+        """How far apart two copies of one message may be: at least as long as its retries go on."""
+        return max(aprsfi.SAME_SECONDS, 1.5 * sum(self.station.retry_delays or ()))
+
+    def aprsfi_wanted(self, conversation: str = "") -> None:
+        """The user is about to look at messages (all, or one conversation): fetch the history unless it was
+        asked lately. Never on a timer: aprs.fi wants requests only when somebody needs the answer."""
+        if not (self.running and self.aprsfi_on):
+            return
+        key = conversation.upper()
+        wait = min(APRSFI_LONGEST, APRSFI_EVERY * 2 ** self._aprsfi_fails)
+        now = time.monotonic()
+        if key in self._aprsfi_asked and now - self._aprsfi_asked[key] < wait:
+            return
+        self._aprsfi_asked[key] = now
+        self._spawn(self._aprsfi_quietly(key))
+
+    async def _aprsfi_quietly(self, conversation: str) -> None:
+        try:
+            await self.sync_aprsfi(conversation, everything=not conversation)
+        except aprsfi.AprsFiError as err:  # logged, and shown under the aprs.fi link (its terms: tell the user)
+            _LOGGER.warning("Message history from aprs.fi: %s", err)
+
+    async def sync_aprsfi(self, conversation: str = "", everything: bool = True) -> int:
+        """Fetch from aprs.fi the messages we do not have: to our callsigns, and ours to the stations we talk
+        with (`everything`), and ours to `conversation`. Nothing is acknowledged or sent. How many came."""
+        if not self.aprsfi_on:
+            return 0
+        async with self._aprsfi_lock:
+            key, me = self.config.aprsfi_key, str(self.me)
+            own = aprsfi.own_calls(me, self.config.aprsfi_calls)
+            agent = f"aprs-kiss/{VERSION} (+https://github.com/michalsiman/aprs-kiss-app)"
+            conversation = conversation.upper()
+            found: list[dict[str, Any]] = []
+
+            async def ask(calls: list[str]) -> None:
+                for i in range(0, len(calls), aprsfi.PER_REQUEST):
+                    entries = await asyncio.to_thread(aprsfi.fetch, calls[i:i + aprsfi.PER_REQUEST], key, agent)
+                    found.extend(m for e in entries if (m := aprsfi.to_message(e, me, own)))
+
+            try:
+                if everything:
+                    await ask(own)
+                    await ask(self._aprsfi_partners(found, own, conversation))
+                if conversation and conversation not in own:
+                    await ask([conversation])  # alone: ours to it are not crowded out by other conversations
+            except aprsfi.AprsFiError as err:
+                self._aprsfi_fails = min(self._aprsfi_fails + 1, 6)
+                self._aprsfi_state(str(err))
+                raise
+            self._aprsfi_fails = 0
+            self._aprsfi_state("")
+            if str(self.me) != me or self.config.aprsfi_key != key:
+                return 0  # the settings changed while we asked
+            return self._aprsfi_merge(found, everything)
+
+    def _aprsfi_state(self, error: str) -> None:
+        if error != self.aprsfi_error:
+            self.aprsfi_error = error
+            self._emit("aprsfi_state", {"error": error})
+
+    def _aprsfi_partners(self, found: list[dict[str, Any]], own: list[str], skip: str) -> list[str]:
+        """The stations talked with lately (here, or on another device as the answer shows), newest first: one
+        request's worth. Not the automatic services: they answer everybody, and ours would drown among that."""
+        services = {s.call.upper() for s in SERVICES}
+        calls: list[str] = []
+        for m in sorted([*self.messages, *found], key=lambda m: -m.get("time", 0)):
+            call = aprsfi.party(m)
+            if call not in own and call not in services and call != skip and call not in calls:
+                calls.append(call)
+        return calls[:aprsfi.PER_REQUEST]
+
+    def _aprsfi_merge(self, found: list[dict[str, Any]], everything: bool) -> int:
+        # the OTA bot, #APRSThursday and queries have their own places, not the inbox
+        found = [m for m in found if not ota.is_bot(aprsfi.party(m)) and not thursday.is_server(aprsfi.party(m))
+                 and not thursday.is_group_text(m["text"]) and not queries.directed(m["text"])]
+        new = aprsfi.new_messages(self.messages, found, self.messages_deleted, self._same_window())
+        first = not self.aprsfi_synced
+        if everything:
+            self.aprsfi_synced = time.time()
+        if new:
+            ordered = sorted([*self.messages, *new], key=lambda m: m.get("time", 0))[-MESSAGE_HISTORY:]
+            self.messages = deque(ordered, maxlen=MESSAGE_HISTORY)
+            new = [m for m in new if any(m is kept for kept in ordered)]  # too old to keep: not counted
+        if new or everything:
+            self._schedule_save()
+        if new:
+            self._emit("messages_synced", {"new": new, "first": first})
+            self._on_update()
+        return len(new)
 
     # ─── terminal sessions ────────────────────────────────────────────────
 

@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.18.1] - 2026-12-07 (beta)
+
+Core synced with the app's 2.5.1 beta (the aprs.fi message history in the core). Nothing changes in Home
+Assistant's entities.
+
 ## [0.18.0] - 2026-12-06
 
 Stable version: core synced with the app's 2.5.0 (with 0.17.1–0.17.2: MesNet on Python 3.10, the station filter's

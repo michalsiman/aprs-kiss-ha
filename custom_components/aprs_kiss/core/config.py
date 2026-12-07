@@ -21,10 +21,10 @@ from .ax25 import Address
 _LOGGER = logging.getLogger(__name__)
 
 APP_NAME = "aprs-kiss"
-VERSION = "2.5.0"
+VERSION = "2.5.1"
 # A beta (a pre-release on GitHub, tag vX.Y.Z-beta): betas take the next patch numbers (1.0.1, 1.0.2 …),
 # the next stable release a higher minor one (1.1.0), so updating always goes up.
-BETA = False
+BETA = True
 VERSION_LABEL = f"{VERSION} beta" if BETA else VERSION
 MIN_BEACON_MINUTES = 10
 
@@ -142,6 +142,9 @@ class Config:
     eqsl_user: str = ""
     eqsl_password: str = ""
     eqsl_nickname: str = ""  # eQSL's "QTH Nickname", when the account has more than one
+    # message history from aprs.fi: the user's own API key; the callsigns of the other devices (SSIDs of ours)
+    aprsfi_key: str = ""
+    aprsfi_calls: str = ""
     winlink_password: str = ""  # Winlink (APRSLink, WLNK-1): only characters of it go on air, never the password
     stations_sort: str = "time"  # the Stations list: "time" (last heard first), "distance" (nearest first), "call"
     map_rf_direct: bool = False  # map: green lines to the stations heard straight (no digipeater)
@@ -253,6 +256,8 @@ class Config:
         self.backup_folder = str(self.backup_folder or "").strip()
         for name in ("qrz_key", "eqsl_user", "eqsl_password", "eqsl_nickname"):
             setattr(self, name, str(getattr(self, name) or "").strip())
+        self.aprsfi_key = str(self.aprsfi_key or "").strip()
+        self.aprsfi_calls = " ".join(str(self.aprsfi_calls or "").upper().replace(",", " ").split())[:200]
         if self.callsign:
             self.callsign = str(Address.parse(self.callsign.strip()))
         for p in self.paths():
