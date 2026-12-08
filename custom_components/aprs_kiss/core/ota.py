@@ -17,7 +17,9 @@ See https://aprsota.org/handbook.
 
 from __future__ import annotations
 
+import calendar
 import re
+import time
 from dataclasses import dataclass, field
 
 BOT = "OTA"
@@ -236,6 +238,14 @@ class State:
     worked: dict[str, float] = field(default_factory=dict)  # hosts whose QSL we got (base call: when)
     op_end: dict[str, float] = field(default_factory=dict)  # each host's op: when it goes off the air, as last heard
     op_since: dict[str, float] = field(default_factory=dict)  # a host's new op began after this (its last one ended)
+    plans: list[float] = field(default_factory=list)  # our planned ops the bot took: when each starts, soonest first
+
+    def drop_past_plans(self, now: float) -> bool:
+        """A plan whose time went by drops out (the bot drops it too; a HOST near it took its place). True: changed."""
+        kept = [p for p in self.plans if p > now]
+        changed = kept != self.plans
+        self.plans = kept
+        return changed
 
     def op_heard(self, op: Op) -> None:
         """Note when a host's op ends; an end an hour or more past the last one, heard after that one went by,
@@ -283,7 +293,7 @@ class State:
         return {"hosting": self.hosting, "host_until": self.host_until, "host_started": self.host_started,
                 "chasing": self.chasing, "chasing_since": self.chasing_since, "chasers": list(self.chasers),
                 "worked": dict(self.worked),
-                "op_end": dict(self.op_end), "op_since": dict(self.op_since)}
+                "op_end": dict(self.op_end), "op_since": dict(self.op_since), "plans": list(self.plans)}
 
     @classmethod
     def from_dict(cls, data: dict | None, now: float) -> State:
@@ -306,7 +316,73 @@ class State:
             got = data.get(name) if isinstance(data.get(name), dict) else {}
             setattr(s, name, {str(c): float(t) for c, t in got.items()
                               if isinstance(t, (int, float)) and now - t < 2 * MAX_OP_MINUTES * 60})
+        plans = data.get("plans") if isinstance(data.get("plans"), list) else []
+        s.plans = sorted(float(p) for p in plans if isinstance(p, (int, float)) and p > now)
         return s
+
+
+# ─── planned ops: "PLAN <time> [what]" announces one, "UNPLAN <time>" takes it back ───
+
+PLANS_URL = f"{SITE}/plans"
+PLAN_MAX_DAYS = 7  # the bot takes a plan at most a week ahead
+PLAN_MAX = 3  # active plans per callsign
+PLAN_GAP_HOURS = 2  # between two plans of the same callsign
+_MONTHS = {m: i for i, m in enumerate(("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov",
+                                       "dec"), 1)}
+# the bot's answers: "Op planned for 12 Aug 2026 18:30Z. aprsota.org/plans", "Plan for 12 Aug 2026 18:30Z canceled."
+_PLAN_SAID = re.compile(r"^(op planned for|plan for) (\d{1,2}) ([a-z]{3})[a-z]* (\d{4}) (\d{1,2})(?::(\d{2}))?z",
+                        re.IGNORECASE)
+
+
+def plan_time(start: float) -> str:
+    """When a planned op starts (a Unix time), as the bot reads it: '2026-08-12T18:30Z' (UTC)."""
+    return time.strftime("%Y-%m-%dT%H:%MZ", time.gmtime(start))
+
+
+_CLOCK = re.compile(r"^(\d{1,2})(?:[:.h ]?(\d{2}))?$")
+
+
+def plan_start(day: tuple[int, int, int], clock: str) -> float | None:
+    """A start typed in local time: the day (year, month, day) and '18:30' (or '1830', '18.30', '18') → a Unix
+    time; None when the clock cannot be read."""
+    m = _CLOCK.match(clock.strip())
+    if not m:
+        return None
+    hour, minute = int(m.group(1)), int(m.group(2) or 0)
+    if hour > 23 or minute > 59:
+        return None
+    return float(time.mktime((*day, hour, minute, 0, 0, 0, -1)))
+
+
+def plan_problem(start: float, now: float, plans: list[float]) -> str | None:
+    """Why the bot would not take a plan for this time (it answers each kind of refusal once a day, then not at all):
+    "past", "far" (more than a week ahead), "many" (three plans already), "close" (within two hours of another);
+    None when it would."""
+    if start <= now:
+        return "past"
+    if start - now > PLAN_MAX_DAYS * 86400:
+        return "far"
+    ahead = [p for p in plans if p > now]
+    if len(ahead) >= PLAN_MAX:
+        return "many"
+    if any(abs(start - p) < PLAN_GAP_HOURS * 3600 for p in ahead):
+        return "close"
+    return None
+
+
+def _plan_said(text: str) -> tuple[str, float] | None:
+    """'Op planned for 12 Aug 2026 18:30Z…' → ("planned", its start); 'Plan for … canceled.' → ("canceled", …)."""
+    m = _PLAN_SAID.match(text.strip())
+    if not m or m.group(3).lower() not in _MONTHS:
+        return None
+    if m.group(1).lower() == "plan for" and "cancel" not in text.lower():
+        return None
+    try:
+        when = calendar.timegm((int(m.group(4)), _MONTHS[m.group(3).lower()], int(m.group(2)), int(m.group(5)),
+                                int(m.group(6) or 0), 0, 0, 0, 0))
+    except (ValueError, OverflowError):
+        return None
+    return ("planned" if m.group(1).lower() == "op planned for" else "canceled"), float(when)
 
 
 _MINUTES = re.compile(r"off the air in (\d+)", re.IGNORECASE)
@@ -315,9 +391,15 @@ _LEFT = re.compile(r"(\d+) min left", re.IGNORECASE)
 
 def follow(state: State, text: str, now: float, me: str) -> str | None:
     """What a message from the bot changes; returns what happened ("on_air", "off_air", "chasing",
-    "chaser", "qsl", "beacon", "chasers", "time") or None."""
+    "chaser", "qsl", "beacon", "chasers", "time", "plan") or None."""
     t = text.strip()
     low = t.lower()
+    plan = _plan_said(t)
+    if plan:
+        said, start = plan
+        state.plans = sorted({*state.plans, start} if said == "planned" else
+                             {p for p in state.plans if abs(p - start) >= 60})
+        return "plan"
     if low.startswith(BEACON_PROMPT):
         state.awaiting_beacon = "HOST" if low.endswith("go on the air") else "CHASE"
         return "beacon"

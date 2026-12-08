@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.18.3] - 2026-12-08 (beta)
+
+Core synced with the app's 2.5.3 beta (APRS On The Air: planned ops the bot took). Nothing changes in
+Home Assistant's entities.
+
 ## [0.18.2] - 2026-12-07 (beta)
 
 Core synced with the app's 2.5.2 beta (US weather service alerts judged by their counties and zones, asked for
