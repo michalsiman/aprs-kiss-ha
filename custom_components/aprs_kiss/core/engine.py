@@ -294,7 +294,9 @@ class Engine:
         self.connection = KissConnection(
             TncSettings(kind=conf.connection, host=conf.host,
                         port=int(conf.direwolf_port if conf.connection == "direwolf" else conf.port), device=conf.device,
-                        baudrate=int(conf.baudrate), txdelay_ms=conf.txdelay_ms or None),
+                        baudrate=int(conf.baudrate), txdelay_ms=conf.txdelay_ms or None,
+                        init_commands=conf.tnc_init_commands() if conf.connection in ("serial", "usb") else (),
+                        exit_kiss=conf.tnc_exit_kiss and conf.connection in ("serial", "usb")),
             self._on_frame,
             self._on_connection_state,
         )

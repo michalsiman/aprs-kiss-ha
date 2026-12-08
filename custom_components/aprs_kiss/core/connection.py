@@ -16,7 +16,7 @@ import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
-from .ax25 import CMD_HARDWARE, CMD_PERSISTENCE, CMD_TXDELAY, KissDecoder, kiss_frame
+from .ax25 import CMD_HARDWARE, CMD_PERSISTENCE, CMD_TXDELAY, FEND, KissDecoder, kiss_frame
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -39,6 +39,8 @@ class TncSettings:
     baudrate: int = 9600
     txdelay_ms: int | None = None  # sent to the TNC after connecting, if set
     persistence: int | None = None
+    init_commands: tuple[str, ...] = ()  # an older TNC's text commands into KISS ("KISS ON", "RESTART"), sent first
+    exit_kiss: bool = False  # on disconnecting, take the TNC out of KISS (back to its command mode)
 
 
 Streams = tuple[asyncio.StreamReader, asyncio.StreamWriter]
@@ -80,6 +82,9 @@ def register_transport(kind: str, opener: Transport) -> None:
 # USB serial adapters on macOS; any other /dev/cu.* port is a Bluetooth (SPP) one
 _MAC_USB = ("usbserial", "usbmodem", "slab_usbtouart", "wchusbserial", "usb")
 SILENT_BT_SECONDS = 30
+INIT_PAUSE = 0.5  # between an older TNC's commands
+INIT_SETTLE = 2.0  # after the last one: a TNC told to RESTART needs a moment before it takes KISS
+KISS_RETURN = bytes((FEND, 0xFF, FEND))  # leave KISS mode
 
 
 def mac_bluetooth_port(kind: str, device: str, platform: str) -> bool:
@@ -119,6 +124,9 @@ class KissConnection:
 
     async def stop(self) -> None:
         self._stop.set()
+        if self._settings.exit_kiss and self._writer is not None:
+            with contextlib.suppress(Exception):  # the TNC may be gone already
+                await asyncio.wait_for(self._write(KISS_RETURN), 1)
         if self._writer is not None:
             self._writer.close()
         if self._task is not None:
@@ -160,6 +168,7 @@ class KissConnection:
             _LOGGER.info("Connected to KISS TNC")
             decoder = KissDecoder()
             try:
+                await self._send_init()
                 await self._send_parameters()
                 while not self._stop.is_set():
                     data = await reader.read(1024)
@@ -199,6 +208,18 @@ class KissConnection:
         """Not connected: try again at once (the app came back to the screen, a radio may be plugged in)."""
         if self._wake is not None and not self.connected:
             self._wake.set()
+
+    async def _send_init(self) -> None:
+        """An older TNC (MFJ, AEA, Kantronics) may wake up in its command mode: type its commands into KISS. Ctrl-C
+        first leaves its converse mode. A TNC already in KISS ignores all of it (bytes outside a frame)."""
+        commands = [c.strip() for c in self._settings.init_commands if c.strip()]
+        if not commands:
+            return
+        await self._write(b"\r\x03\r")
+        for command in commands:
+            await asyncio.sleep(INIT_PAUSE)
+            await self._write(command.encode("ascii", "replace") + b"\r")
+        await asyncio.sleep(INIT_SETTLE)
 
     async def _send_parameters(self) -> None:
         s = self._settings

@@ -21,10 +21,10 @@ from .ax25 import Address
 _LOGGER = logging.getLogger(__name__)
 
 APP_NAME = "aprs-kiss"
-VERSION = "2.5.3"
+VERSION = "2.6.0"
 # A beta (a pre-release on GitHub, tag vX.Y.Z-beta): betas take the next patch numbers (1.0.1, 1.0.2 …),
 # the next stable release a higher minor one (1.1.0), so updating always goes up.
-BETA = True
+BETA = False
 VERSION_LABEL = f"{VERSION} beta" if BETA else VERSION
 MIN_BEACON_MINUTES = 10
 
@@ -45,6 +45,8 @@ class Config:
     device: str = ""
     baudrate: int = 9600
     txdelay_ms: int = 0  # 0 = leave the TNC's own
+    tnc_init: str = ""  # a serial TNC's commands into KISS, one per line (or ";" between): "KISS ON\nRESTART"
+    tnc_exit_kiss: bool = False  # disconnecting takes the serial TNC out of KISS again
     # Station
     callsign: str = ""
     path: str = "WIDE1-1,WIDE2-1"
@@ -241,6 +243,10 @@ class Config:
     @property
     def aprsis_on(self) -> bool:
         return self.aprsis_enabled and self.licence_confirmed
+
+    def tnc_init_commands(self) -> tuple[str, ...]:
+        """The serial TNC's commands into KISS, as typed: one per line or ";" between them."""
+        return tuple(c.strip() for c in (self.tnc_init or "").replace(";", "\n").splitlines() if c.strip())
 
     def paths(self) -> list[str]:
         return [p.strip().upper() for p in (self.path or "").replace(" ", ",").split(",") if p.strip()]

@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.19.0] - 2026-12-08
+
+Stable version: core synced with the app's 2.6.0 (with 0.18.1–0.18.3: the aprs.fi message history, US weather
+service alerts by their areas, APRS On The Air planned ops). Nothing changes in Home Assistant's entities.
+
 ## [0.18.3] - 2026-12-08 (beta)
 
 Core synced with the app's 2.5.3 beta (APRS On The Air: planned ops the bot took). Nothing changes in
