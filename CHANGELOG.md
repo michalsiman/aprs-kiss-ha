@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.20.0] - 2026-12-09
+
+Stable version: core synced with the app's 2.7.0 (with 0.19.1–0.19.2: a web address without https:// is
+recognised as a link; the app's REST API tells the station's counters). Nothing changes in Home Assistant's
+entities.
+
 ## [0.19.2] - 2026-12-09 (beta)
 
 Core synced with the app's 2.6.2 beta (the app's REST API tells the station's counters). Nothing changes in Home
