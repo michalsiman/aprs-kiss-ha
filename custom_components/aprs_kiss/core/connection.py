@@ -11,7 +11,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import glob
 import logging
+import os
+import re
+import sys
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -51,13 +55,32 @@ async def _open_tcp(s: TncSettings) -> Streams:
     return await asyncio.wait_for(asyncio.open_connection(s.host, s.port), timeout=10)
 
 
+_USB_SERIAL = re.compile(r"^/dev/(serial/by-id/.+|tty(USB|ACM)\d+)$")
+
+
+def find_serial(device: str) -> str:
+    """The port to open for this saved one. On Linux a USB TNC plugged into another socket (or another TNC in its
+    place) gets another name: when the saved USB port is not there and exactly one USB serial port is, that one.
+    Two or more: no guessing (a GPS, a radio's CAT port), the saved one is kept and its absence reported."""
+    if not sys.platform.startswith("linux") or not _USB_SERIAL.match(device or "") or os.path.exists(device):
+        return device
+    ports = sorted(glob.glob("/dev/serial/by-id/*"))
+    if len(ports) == 1:
+        if not getattr(find_serial, "_said", None) == (device, ports[0]):
+            _LOGGER.info("Serial port %s is not there; using the only USB serial port, %s", device, ports[0])
+            find_serial._said = (device, ports[0])  # type: ignore[attr-defined]
+        return ports[0]
+    return device
+
+
 async def _open_serial(s: TncSettings) -> Streams:
     import serial_asyncio_fast  # noqa: PLC0415 - optional, only for serial TNCs
 
     if not s.device:
         raise OSError("No serial port chosen")
+    device = find_serial(s.device)
     try:
-        return await serial_asyncio_fast.open_serial_connection(url=s.device, baudrate=s.baudrate)
+        return await serial_asyncio_fast.open_serial_connection(url=device, baudrate=s.baudrate)
     except Exception as err:  # noqa: BLE001 - serial.SerialException and OSError: said plainly, then retried
         text = str(err)
         if isinstance(err, FileNotFoundError) or "No such file" in text or "Errno 2" in text \
@@ -114,6 +137,7 @@ class KissConnection:
         self._stop = asyncio.Event()
         self.connected = False
         self.connected_since: float | None = None
+        self.last_frame_at: float | None = None  # the last frame from the TNC: a port that opens but stays silent
         self.reconnects = 0
         self.last_error: str | None = None
         self.bytes_in = 0  # bytes from the TNC since this connection came up
@@ -176,6 +200,7 @@ class KissConnection:
                         raise ConnectionResetError("TNC closed the connection")
                     self.bytes_in += len(data)
                     for frame in decoder.feed(data):
+                        self.last_frame_at = time.time()
                         try:
                             self._on_frame(frame)
                         except Exception:  # noqa: BLE001 - one bad frame must not drop the link

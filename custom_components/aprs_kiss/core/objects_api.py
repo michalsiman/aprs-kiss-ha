@@ -163,6 +163,11 @@ def from_json(body: dict[str, Any], old: dict[str, Any] | None = None) -> dict[s
 
 # ─── the server ─────────────────────────────────────────────────────────────
 
+def _ago(when: float | None) -> int | None:
+    """Seconds since then (None: never)."""
+    return None if when is None else max(0, round(time.time() - when))
+
+
 class ObjectsApi:
     """The HTTP server, run by the engine while Settings › API has it on."""
 
@@ -288,6 +293,8 @@ class ObjectsApi:
                          "transmit": engine.tx_enabled, "objects": len(engine.objects.live()),
                          "uptime": round(time.time() - engine.started_at),
                          "tnc_connected": engine.connection.connected,
+                         "tnc_connected_for": _ago(engine.connection.connected_since),
+                         "tnc_last_frame": _ago(engine.connection.last_frame_at),
                          "aprsis_connected": bool(engine.aprsis and engine.aprsis.verified),
                          "counters": self._counters()}
         if path in (PREFIX + "/stations", PREFIX + "/network", PREFIX + "/packets"):

@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.21.0] - 2026-12-09
+
+Stable version: core synced with the app's 2.8.0 (a USB TNC is found again in another socket; the Raspberry Pi
+5's debug connector is not taken for a TNC). Nothing changes in Home Assistant's entities.
+
 ## [0.20.0] - 2026-12-09
 
 Stable version: core synced with the app's 2.7.0 (with 0.19.1–0.19.2: a web address without https:// is
