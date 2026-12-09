@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.22.0] - 2026-12-09
+
+Stable version: core synced with the app's 2.9.0 (the Raspberry Pi's USB TNC recovery lives in the core but
+works only on a Pi running the app itself). Nothing changes in Home Assistant's entities.
+
 ## [0.21.0] - 2026-12-09
 
 Stable version: core synced with the app's 2.8.0 (a USB TNC is found again in another socket; the Raspberry Pi

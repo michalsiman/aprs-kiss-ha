@@ -21,7 +21,7 @@ from .ax25 import Address
 _LOGGER = logging.getLogger(__name__)
 
 APP_NAME = "aprs-kiss"
-VERSION = "2.8.0"
+VERSION = "2.9.0"
 # A beta (a pre-release on GitHub, tag vX.Y.Z-beta): betas take the next patch numbers (1.0.1, 1.0.2 …),
 # the next stable release a higher minor one (1.1.0), so updating always goes up.
 BETA = False
@@ -47,6 +47,7 @@ class Config:
     txdelay_ms: int = 0  # 0 = leave the TNC's own
     tnc_init: str = ""  # a serial TNC's commands into KISS, one per line (or ";" between): "KISS ON\nRESTART"
     tnc_exit_kiss: bool = False  # disconnecting takes the serial TNC out of KISS again
+    tnc_usb_recover: bool = False  # Raspberry Pi: the TNC gone from USB: reset USB, then restart the Pi
     # Station
     callsign: str = ""
     path: str = "WIDE1-1,WIDE2-1"

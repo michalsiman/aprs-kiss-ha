@@ -43,7 +43,7 @@ from .hearing import Hearing
 from .aprsis import AprsIsClient, gate_to_is, passcode, third_party
 from .ax25 import PF, U_DM, U_SABM, Address, Frame, frequency_command
 from .bbs import BbsConfigError, BbsServer
-from . import digipeater, diskguard, netrom, packetlog, tak, uvcore, yapp
+from . import digipeater, diskguard, netrom, packetlog, pirecover, tak, uvcore, yapp
 from .tracker import Tracker, course_speed, distance_m
 from . import routes
 from .station import _track as station_track
@@ -185,6 +185,8 @@ class Engine:
         self.recent_rf: deque[dict[str, Any]] = deque(maxlen=RECENT_RF)  # the last packets heard by radio
         self.board = bln.Board()  # bulletins heard and our own still going out
         self._bulletin_task: asyncio.Task | None = None
+        self._recover_task: asyncio.Task | None = None  # Raspberry Pi: a USB TNC lost (pirecover)
+        self.usb_recovery: pirecover.UsbRecovery | None = None
         self.objects = objects_mod.Objects()  # our APRS objects, repeated with the bulletins' loop
         # MesNet chat (HAM Radio Control's digital mode) over the TNC: 1200 Bd FM or 300 Bd HF
         self.mesnet = mesnet.MesNet(lambda: self.me, self._mesnet_send, self._mesnet_locator, self._mesnet_changed,
@@ -823,6 +825,10 @@ class Engine:
         if not self.exclusive_mode:
             self._tracker_task = asyncio.create_task(self._tracker_loop(), name="aprs_kiss_tracker")
             self._bulletin_task = asyncio.create_task(self._bulletin_loop(), name="aprs_kiss_bulletins")
+            if pirecover.is_raspberry():
+                if self.usb_recovery is None:  # kept over a restart of the engine (Settings saved): what it knows
+                    self.usb_recovery = pirecover.UsbRecovery(self, self._folder or data_dir())
+                self._recover_task = asyncio.create_task(self.usb_recovery.run(), name="aprs_kiss_usb_recovery")
             if self.config.api_enabled and self.config.api_key:
                 self.api = objects_api.ObjectsApi(self, self.config.api_key,
                                                   "0.0.0.0" if self.config.api_lan else "127.0.0.1",
@@ -885,6 +891,11 @@ class Engine:
             with contextlib.suppress(asyncio.CancelledError):
                 await self._beacon_task
             self._beacon_task = None
+        if self._recover_task:
+            self._recover_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._recover_task
+            self._recover_task = None
         if self._bulletin_task:
             self._bulletin_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
