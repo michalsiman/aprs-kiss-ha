@@ -260,6 +260,19 @@ class ObjectsApi:
                 raise ApiError(400, "The body is not JSON") from None
         return await self.handle(method, path, body)
 
+    def _counters(self) -> dict[str, int]:
+        """Since the app started: what the radio brought (every frame, then what of it was new, a repeat or
+        unreadable), what we sent and repeated, and the iGate's traffic."""
+        engine = self.engine
+        st, igate = engine.station.stats, engine.igate_stats
+        heard = (st.get("received", 0) + st.get("duplicates", 0) + st.get("decode_errors", 0)
+                 + st.get("digipeated_own", 0))
+        return {"heard": heard, "decoded": st.get("received", 0), "duplicates": st.get("duplicates", 0),
+                "decode_errors": st.get("decode_errors", 0), "own_repeated": st.get("digipeated_own", 0),
+                "digipeated": engine.digipeated, "sent": st.get("sent", 0),
+                "rf_to_is": igate.get("rf_to_is", 0), "is_to_rf": igate.get("is_to_rf", 0),
+                "stations": len(engine.station.heard)}
+
     async def handle(self, method: str, path: str, body: Any) -> tuple[int, Any]:
         """One call (the HTTP part done): (status, JSON body or None)."""
         from .engine import TransmitRefused  # noqa: PLC0415
@@ -272,7 +285,11 @@ class ObjectsApi:
 
             return 200, {"app": "APRS & Packet", "version": VERSION,
                          "callsign": str(engine.me) if engine.config.configured else None,
-                         "transmit": engine.tx_enabled, "objects": len(engine.objects.live())}
+                         "transmit": engine.tx_enabled, "objects": len(engine.objects.live()),
+                         "uptime": round(time.time() - engine.started_at),
+                         "tnc_connected": engine.connection.connected,
+                         "aprsis_connected": bool(engine.aprsis and engine.aprsis.verified),
+                         "counters": self._counters()}
         if path in (PREFIX + "/stations", PREFIX + "/network", PREFIX + "/packets"):
             if method != "GET":
                 raise ApiError(405, "GET only")
@@ -481,7 +498,7 @@ def openapi() -> dict[str, Any]:
                        "schemas": {"Object": obj_schema, "Station": station_schema}},
         "security": [{"key": []}],
         "paths": {
-            "/status": {"get": {"summary": "Version, callsign, transmitting", "responses": {"200": {"description": "ok"}}}},
+            "/status": {"get": {"summary": "Version, callsign, transmitting, TNC and APRS-IS state, counters", "responses": {"200": {"description": "ok"}}}},
             "/stations": {"get": {
                 "summary": "The stations heard in the time, each with how it reaches us",
                 "description": "category: direct (our radio, no digipeater), digi (our radio through digipeaters), "

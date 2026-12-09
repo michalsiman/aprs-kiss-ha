@@ -203,6 +203,7 @@ class Engine:
         self.queried: dict[str, float] = {}  # our own general queries: when last sent
         self.digi_dedupe = digipeater.Dedupe()
         self.digipeated = 0
+        self.started_at = time.time()  # the counters count from here
         self._log_today = ""  # the terminal log file written last (a new one: old logs pruned)
         self.digi_quiet = 0  # fill-in: frames another digipeater repeated first (viscous delay)
         self.telemetry = telemetry.Counter()

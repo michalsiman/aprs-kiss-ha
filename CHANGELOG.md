@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.19.2] - 2026-12-09 (beta)
+
+Core synced with the app's 2.6.2 beta (the app's REST API tells the station's counters). Nothing changes in Home
+Assistant's entities.
+
 ## [0.19.1] - 2026-12-09 (beta)
 
 Core synced with the app's 2.6.1 beta (a web address without https:// is recognised as a link). Nothing changes
