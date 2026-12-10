@@ -17,7 +17,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import aprs, deviceid, history, multiline
+from . import aprs, deadreckon, deviceid, history, multiline, queries
 from .ax25 import Address, Frame
 
 _LOGGER = logging.getLogger(__name__)
@@ -54,11 +54,12 @@ class OutgoingMessage:
     text: str
     created: float
     tries: int = 0
-    state: str = "pending"  # pending, acked, rejected, failed
+    state: str = "pending"  # pending, acked, rejected, failed, cancelled (its retries stopped by the user)
     acked_at: float | None = None
     via: str = "both"  # radio, internet or both
     digipeated_by: str = ""  # the digipeater heard repeating it (before the ack): it is on its way
     path: list[str] | None = None  # by radio over these digipeaters, not the configured path
+    round: int = 0  # bumped by a re-TX: an older retry loop of this message then stops without a word
 
     def as_dict(self) -> dict[str, Any]:
         return {"id": self.msg_id, "to": self.to, "text": self.text, "state": self.state,
@@ -113,9 +114,15 @@ class Station:
         self.on_acked: Callable[[OutgoingMessage], None] | None = None  # our message acknowledged
         self.ascii_messages = False  # messages (":…" packets) sent without accents
         self.retry_delays: tuple[int, ...] = ()  # seconds between a message's tries (empty: RETRY_DELAYS)
+        # Message Groups (APRS 1.2 ch. 14): messages to these addressees are read too, never acknowledged
+        self.groups: frozenset[str] = frozenset()
         self.on_heard: Callable[[dict[str, Any], str, float | None], None] | None = None
         self.heard: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self.outgoing: OrderedDict[str, OutgoingMessage] = OrderedDict()
+        # the new message number format (APRS 1.2 ch. 14): per station, the latest message number it sent us in
+        # that format – the "AA" (free ack) put on our next message to it, at the moment it is transmitted
+        self.reply_acks: dict[str, str] = {}
+        self.on_failed: Callable[[OutgoingMessage], None] | None = None  # never acknowledged, retries used up
         self.last_packet: dict[str, Any] | None = None
         self.last_message: dict[str, Any] | None = None
         self.stats = {"received": 0, "duplicates": 0, "decode_errors": 0, "sent": 0,
@@ -165,6 +172,8 @@ class Station:
         self._on_packet(packet)
         if packet.get("format") == "message" and self._for_me(packet.get("addresse")):
             self._handle_message(packet, now, via_is=False)
+        elif packet.get("format") == "message" and (group := self._group_of(packet.get("addresse"))):
+            self._handle_group_message(packet, group, now, via_is=False)
         inner = packet.get("thirdparty")
         if isinstance(inner, dict) and inner.get("from") and inner["from"].strip().upper() != str(self.me):
             # An iGate (or a gateway) relayed this station to our radio. Its position goes on the
@@ -173,6 +182,8 @@ class Station:
             self._remember_station(inner, now)
             if inner.get("format") == "message" and self._for_me(inner.get("addresse")):
                 self._handle_message(inner, now, via_is=False)
+            elif inner.get("format") == "message" and (group := self._group_of(inner.get("addresse"))):
+                self._handle_group_message(inner, group, now, via_is=False)
         self._on_update()
 
     def handle_is_packet(self, packet: dict[str, Any]) -> bool:
@@ -183,6 +194,10 @@ class Station:
         if packet.get("from") and packet.get("format") != "message":
             self._remember_station(packet, now, via="is")
             self._on_update()
+        if packet.get("format") == "message" and (group := self._group_of(packet.get("addresse"))):
+            self._handle_group_message(packet, group, now, via_is=True)
+            self._on_update()
+            return False  # read, and otherwise a message like any other (an iGate still judges it)
         if packet.get("format") != "message" or not self._for_me(packet.get("addresse")):
             return False
         self._handle_message(packet, now, via_is=True)
@@ -196,6 +211,11 @@ class Station:
 
     def _for_me(self, addressee: str | None) -> bool:
         return bool(addressee) and addressee.strip().upper() == str(self.me)
+
+    def _group_of(self, addressee: str | None) -> str:
+        """The message group this addressee is (ALL, QST, CQ…), or ""."""
+        name = (addressee or "").strip().upper()
+        return name if name in self.groups else ""
 
     def _remember_station(self, packet: dict[str, Any], now: float, via: str = "rf") -> None:
         """Note a station; `via` is "rf" (heard by the radio) or "is" (seen on APRS-IS).
@@ -253,6 +273,12 @@ class Station:
                 entry.pop("shape", None)
         if packet.get("latitude") is not None and packet.get("longitude") is not None:
             _track(entry, now, packet["latitude"], packet["longitude"])
+            # where it would be now (the map's dead reckoning): only from a position that says it moves
+            dr = deadreckon.fix(packet, now)
+            if dr:
+                entry["dr"] = dr
+            else:
+                entry.pop("dr", None)
             # a Mic-E position says a status ("000" = EMERGENCY); another kind of position ends it
             if packet.get("format") == "mic-e" and packet.get("mbits"):
                 entry["mic_e"] = packet["mbits"]
@@ -336,29 +362,57 @@ class Station:
         sender = packet["from"]
         text = aprs.fix_mojibake(packet.get("message_text", ""))
         response = packet.get("response")
-        if response in ("ack", "rej"):
-            msg = self.outgoing.get(str(packet.get("msgNo", "")))
-            if msg and msg.to.upper() == sender.upper() and msg.state == "pending":
-                msg.state = "acked" if response == "ack" else "rejected"
-                msg.acked_at = now
-                if msg.state == "acked" and self.on_acked:
-                    self.on_acked(msg)
-                _LOGGER.debug("Message %s to %s %s", msg.msg_id, msg.to, msg.state)
+        if response in ("ack", "rej"):  # "ackMM" or "ackMM}AA": MM is ours
+            self._acked(self.outgoing.get(str(packet.get("msgNo", ""))), sender, now, response)
             return
         msg_no = packet.get("msgNo")
+        if packet.get("replyAck"):  # "text{MM}AA": AA acknowledges one of our messages to this station
+            self._acked(self.outgoing.get(str(packet["replyAck"])), sender, now, "ack")
+        if packet.get("replyLine") is not None and msg_no:  # it knows the format: its MM is our next AA
+            self.reply_acks[sender.upper()] = str(msg_no)
         if not msg_no and re.fullmatch(r"(ack|rej)\S{1,6}", text.strip()):
             # an ack/rej whose message number is broken (non-ASCII, too long): not a message to show
             _LOGGER.debug("Malformed %s from %s: %r", text[:3], sender, text)
             return
-        if msg_no:
-            # Acknowledge every copy, also repeated ones: the sender did not hear our ack.
-            self._spawn(self._send_ack(sender, str(msg_no), via_is))
+        if msg_no and not queries.is_query(text):
+            # Acknowledge every copy, also repeated ones: the sender did not hear our ack. A query is never
+            # acknowledged, even one that came with a message number (APRS 1.2 ch. 15).
+            # (an exact copy of its line number: "ackMM}AA" for "{MM}AA", APRS 1.2 ch. 14)
+            self._spawn(self._send_ack(sender, str(packet.get("replyLine") or msg_no), via_is))
             dkey = (sender.upper(), str(msg_no))
             if dkey in self._recent_msgs:
                 return
             self._recent_msgs[dkey] = now
         self.stats["messages_received"] += 1
         self.last_message = {"from": sender, "text": text, "msg_no": msg_no, "received_at": now,
+                             "path": packet["path"], "raw": packet.get("raw", ""), "via": "internet" if via_is else "radio"}
+        self._on_message(self.last_message)
+
+    def _acked(self, msg: OutgoingMessage | None, sender: str, now: float, response: str) -> None:
+        """One of our messages acknowledged (or rejected) by the station it went to. Also a cancelled or failed
+        one: a copy did get there after all."""
+        if not msg or msg.to.upper() != sender.upper() or msg.state not in ("pending", "cancelled", "failed"):
+            return
+        msg.state = "acked" if response == "ack" else "rejected"
+        msg.acked_at = now
+        if msg.state == "acked" and self.on_acked:
+            self.on_acked(msg)
+        _LOGGER.debug("Message %s to %s %s", msg.msg_id, msg.to, msg.state)
+
+    def _handle_group_message(self, packet: dict[str, Any], group: str, now: float, via_is: bool = False) -> None:
+        """A message to one of our message groups (APRS 1.2 ch. 14): read, never acknowledged – only a message
+        to our own callsign is. Each one once: a numbered one by its number, the rest by their text."""
+        sender = packet["from"]
+        if packet.get("response") in ("ack", "rej") or sender.strip().upper() == str(self.me):
+            return  # acks go between two stations; our own group message coming back
+        text = aprs.fix_mojibake(packet.get("message_text", ""))
+        msg_no = packet.get("msgNo")
+        dkey = (sender.upper(), group, str(msg_no) if msg_no else text.strip())
+        if dkey in self._recent_msgs:
+            return
+        self._recent_msgs[dkey] = now
+        self.stats["messages_received"] += 1
+        self.last_message = {"from": sender, "text": text, "msg_no": msg_no, "received_at": now, "group": group,
                              "path": packet["path"], "raw": packet.get("raw", ""), "via": "internet" if via_is else "radio"}
         self._on_message(self.last_message)
 
@@ -432,35 +486,91 @@ class Station:
             text = aprs.plain_ascii(text)
         msg = OutgoingMessage(msg_id or f"noack-{time.time():.0f}", to, aprs.clean_text(text, aprs.MAX_MESSAGE_TEXT), time.time(), via=via,
                               path=path)
-        info = aprs.message(to, msg.text, msg_id or None)
-        await self.send_info(info, **VIA[via], path=path)
+        await self.send_info(self._message_info(msg) if want_ack else aprs.message(to, msg.text, None),
+                             **VIA[via], path=path)
         msg.tries = 1
         if want_ack:
-            self.outgoing[msg.msg_id] = msg
-            while len(self.outgoing) > 50:
-                self.outgoing.popitem(last=False)
-            self._spawn(self._retry(msg, info))
+            self._keep_outgoing(msg)
+            self._spawn(self._retry(msg, msg.round))
         else:
             msg.state = "sent"
         self._on_update()
         return msg
 
-    async def _retry(self, msg: OutgoingMessage, info: str) -> None:
+    def _message_info(self, msg: OutgoingMessage) -> str:
+        """The packet of one of our messages as it goes now: "{MM}AA", AA the latest number that station sent us
+        (APRS 1.2 ch. 14: attached at the instant of transmission, so it may change between retries)."""
+        return aprs.message(msg.to, msg.text, aprs.line_number(msg.msg_id, self.reply_acks.get(msg.to.upper(), "")))
+
+    def _keep_outgoing(self, msg: OutgoingMessage) -> None:
+        self.outgoing[msg.msg_id] = msg
+        self.outgoing.move_to_end(msg.msg_id)
+        while len(self.outgoing) > 50:
+            self.outgoing.popitem(last=False)
+
+    async def resend(self, msg_id: str, to: str, text: str, via: str = "both") -> OutgoingMessage:
+        """Re-TX one of our messages with its own number (a station that has it already only acknowledges it
+        again), and repeat it until acknowledged as a new message would be. Known still (sent in this run) or
+        not (after a restart: as it was saved)."""
+        if via not in VIA:
+            via = "both"
+        msg = self.outgoing.get(str(msg_id))
+        if msg is None or msg.to.upper() != to.upper():
+            msg = OutgoingMessage(str(msg_id), str(Address.parse(to)), text, time.time(), via=via)
+        still_going = msg.state == "pending"  # its retry loop is still running: one more copy now, that is all
+        await self.send_info(self._message_info(msg), **VIA[msg.via], path=msg.path)
+        msg.tries += 1
+        self._keep_outgoing(msg)
+        if not still_going:
+            msg.state, msg.digipeated_by, msg.round = "pending", "", msg.round + 1
+            self._spawn(self._retry(msg, msg.round))
+        self._on_update()
+        return msg
+
+    def cancel(self, msg_id: str) -> bool:
+        """Stop repeating one of our messages (nothing more is sent; an ack that still comes is noted). True when
+        it was still waiting for its ack."""
+        msg = self.outgoing.get(str(msg_id))
+        if not msg or msg.state != "pending":
+            return False
+        msg.state = "cancelled"
+        self._on_update()
+        return True
+
+    def pending(self, to: str) -> list[OutgoingMessage]:
+        """Our messages to this station still repeated, waiting for an ack."""
+        to = to.strip().upper()
+        return [m for m in self.outgoing.values() if m.to.upper() == to and m.state == "pending"]
+
+    def cancel_pending(self, to: str) -> int:
+        """Stop repeating all our messages to this station; how many."""
+        waiting = self.pending(to)
+        for msg in waiting:
+            msg.state = "cancelled"
+        if waiting:
+            self._on_update()
+        return len(waiting)
+
+    async def _retry(self, msg: OutgoingMessage, round_: int) -> None:
         delays = self.retry_delays or RETRY_DELAYS
         for delay in delays:
             await asyncio.sleep(delay)
-            if msg.state != "pending":
+            if msg.state != "pending" or msg.round != round_:
                 break
             try:
-                await self.send_info(info, **VIA[msg.via], path=msg.path)
+                await self.send_info(self._message_info(msg), **VIA[msg.via], path=msg.path)
                 msg.tries += 1
             except (TransmitRefused, ConnectionError) as err:
                 _LOGGER.debug("Retry of message %s not sent: %s", msg.msg_id, err)
             self._on_update()
         else:
             await asyncio.sleep(delays[-1])
+        if msg.round != round_:  # sent again meanwhile: the newer loop decides
+            return
         if msg.state == "pending":
             msg.state = "failed"
+            if self.on_failed:
+                self.on_failed(msg)
         self._on_update()
 
     async def send_position(self, lat: float, lon: float, comment: str | None = None,

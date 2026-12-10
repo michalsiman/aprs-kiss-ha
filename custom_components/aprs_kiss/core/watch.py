@@ -1,7 +1,11 @@
 """Alerts about chosen stations (the callsigns highlighted on the map, Settings › Station):
 - on the air: heard after an hour or more of silence (or for the first time),
 - near: within N km of us (again only after it was half as far again away),
-- direct: heard by radio without a digipeater (again only after an hour without that).
+- direct: heard by radio without a digipeater (again only after an hour without that),
+- silent: not heard for N minutes after it was heard in this run (and "back" when it is heard again).
+
+And any station that sends a Mic-E EMERGENCY (Emergencies): kept until the operator acknowledges it, so it is
+never missed – on the app's screen, in the web and through the API (an e-paper display).
 """
 
 from __future__ import annotations
@@ -14,6 +18,7 @@ from .queries import heard_directly
 QUIET_SECONDS = 3600
 NEAR_KM = (0, 1, 2, 5, 10, 20, 50)  # 0: off
 NEAR_AGAIN = 1.5  # away this many times the distance before "near" can come again
+SILENT_MINUTES = (0, 10, 15, 30, 60, 120)  # 0: off
 
 
 def calls(text: str) -> set[str]:
@@ -30,6 +35,26 @@ class Watch:
     def __init__(self) -> None:
         self.near: set[str] = set()
         self.direct_at: dict[str, float] = {}
+        self.silent: dict[str, float] = {}  # told as silent: callsign → when it was last heard
+
+    def heard_again(self, call: str, now: float) -> dict[str, Any] | None:
+        """A watched station heard: "back" when it was told as silent (how long it was quiet)."""
+        last = self.silent.pop(call.upper(), None)
+        return {"kind": "back", "minutes": round((now - last) / 60)} if last is not None else None
+
+    def check_silent(self, entries: list[dict[str, Any]], now: float, minutes: int) -> list[dict[str, Any]]:
+        """The watched stations (entries) not heard for `minutes`, each told once: [{"call", "kind", "minutes"}].
+        Only those heard by radio or over the internet; an object has no one to go silent."""
+        out: list[dict[str, Any]] = []
+        if not minutes:
+            return out
+        for e in entries:
+            call, last = e["call"].upper(), e.get("last_heard")
+            if e.get("object_of") or not last or call in self.silent or now - last < minutes * 60:
+                continue
+            self.silent[call] = last
+            out.append({"call": e["call"], "kind": "silent", "minutes": round((now - last) / 60)})
+        return out
 
     def check(self, entry: dict[str, Any], via: str, previous: float | None, now: float,
               here: tuple[float, float] | None, *, on_air: bool, near_km: int, direct: bool) -> list[dict[str, Any]]:
@@ -52,6 +77,46 @@ class Watch:
                 out.append({"kind": "direct"})
             self.direct_at[call] = now
         return out
+
+
+class Emergencies:
+    """Stations sending a Mic-E EMERGENCY ("000"): each kept from its first such packet until it sends another
+    kind of position (it ended) – and until the operator acknowledges it, so that it is not missed."""
+
+    def __init__(self) -> None:
+        self.active: dict[str, dict[str, Any]] = {}
+
+    def heard(self, entry: dict[str, Any], now: float) -> str:
+        """A station heard: "new" (an EMERGENCY began), "ended", or "" (nothing new)."""
+        call = entry["call"].upper()
+        on = entry.get("mic_e") == "000" and not entry.get("object_of")
+        known = self.active.get(call)
+        if on:
+            item = known or {"call": entry["call"], "since": now, "acked": False}
+            item.update(last=now, latitude=entry.get("latitude"), longitude=entry.get("longitude"))
+            self.active[call] = item
+            return "" if known else "new"
+        track = entry.get("track") or []
+        if known and track and track[-1][0] == entry.get("last_heard"):  # a position of another kind: it ended
+            del self.active[call]
+            return "ended"
+        return ""
+
+    def acknowledge(self, call: str | None = None) -> int:
+        """The operator saw it (one callsign, or all): how many were acknowledged now."""
+        n = 0
+        for key, item in self.active.items():
+            if (call is None or key == call.upper()) and not item["acked"]:
+                item["acked"] = True
+                n += 1
+        return n
+
+    def waiting(self) -> list[dict[str, Any]]:
+        """Not acknowledged yet, the newest first."""
+        return sorted((dict(i) for i in self.active.values() if not i["acked"]), key=lambda i: -i["since"])
+
+    def all(self) -> list[dict[str, Any]]:
+        return sorted((dict(i) for i in self.active.values()), key=lambda i: -i["since"])
 
 
 def _km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:

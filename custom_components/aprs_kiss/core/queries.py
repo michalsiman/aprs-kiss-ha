@@ -1,7 +1,7 @@
-"""APRS queries (APRS 1.01 ch. 15): asking stations around, or one station, for what they know.
+"""APRS queries (APRS 1.2 ch. 15): asking stations around, or one station, for what they know.
 
 General queries go out as a packet of their own, heard by every station around (by radio):
-  ?APRS?   – every station answers with its position (or status)
+  ?APRS?   – every station answers with its position and its status
   ?IGATE?  – iGates answer with "<IGATE,MSG_CNT=n,LOC_CNT=n" (messages gated to radio, local stations)
   ?WX?     – weather stations (we are none: not answered)
 A general query may carry a footprint, "?APRS? lat,lon,radius" (radius in miles): only those inside answer.
@@ -10,6 +10,9 @@ Directed queries go as a message to one station:
   ?APRSP  – its position          ?APRSS – its status
   ?APRSD  – the stations it hears directly ("Directs= CALL CALL …")
   ?APRST, ?PING? – the route the query took to it (a message back)
+  ?APRSO  – its objects           ?APRSM – messages it has waiting for the asker
+  ?APRSH CALL – whether it heard CALL (the callsign padded to nine characters)
+Queries (and the answers) go once, without a message number: nobody acknowledges them.
 
 Answers are limited: one per kind and asker in a few minutes, and only so many in ten minutes altogether, so a
 query can never make us talk much.
@@ -24,7 +27,38 @@ from typing import Any
 GENERAL = ("?APRS?", "?IGATE?", "?WX?")
 DIRECTED = {"?APRSP": "position", "?APRSS": "status", "?APRSD": "direct", "?APRST": "trace", "?PING?": "trace"}
 # what the app can ask one station, in the order of its menu
-ASK = ("?APRSP", "?APRSS", "?APRSD", "?APRST")
+ASK = ("?APRSP", "?APRSS", "?APRSD")
+# the directed queries of APRS 1.2 ch. 15, as (query, text key), in the order of the "All queries" dialog;
+# "?APRSH <call>" (did it hear that station?) takes a callsign: heard_call(). ?PING? is the same as ?APRST.
+STANDARD = (
+    ("?APRSP", "q_p"), ("?APRSS", "q_s"), ("?APRSD", "q_d"), ("?APRST", "q_t"), ("?APRSO", "q_o"),
+    ("?APRSM", "q_m"),
+)
+HEARD_CALL = "?APRSH"
+# those not in the menu (ASK): the "Additional queries" dialog, with HEARD_CALL below them
+EXTRA = tuple((q, key) for q, key in STANDARD if q not in ASK)
+# every query of the spec a message of ours may start with: sent once, without a message number (no ack asked)
+QUERY_WORDS = frozenset([q for q, _key in STANDARD] + list(DIRECTED) + list(GENERAL) + [HEARD_CALL])
+
+
+def is_query(text: str) -> bool:
+    """A message text that is a query ("?APRSP", "?APRSH N0CALL"): it goes once, with no message number."""
+    words = (text or "").strip().upper().split(" ", 1)
+    return bool(words[0]) and words[0] in QUERY_WORDS
+
+
+def heard_call(call: str) -> str:
+    """The query "did it hear this station?": "?APRSH N0CALL-9" (the callsign in capitals; padded to nine
+    characters when the packet is built, see padded())."""
+    return f"{HEARD_CALL} {call.strip().upper()}"
+
+
+def padded(text: str) -> str:
+    """A message text as it goes into the packet: "?APRSH CALL" with the callsign padded to nine characters by
+    spaces (APRS 1.2 ch. 15); anything else as it is."""
+    m = re.match(r"^\?APRSH (\S{1,9})$", text)
+    return f"{HEARD_CALL} {m.group(1):<9}" if m else text
+
 
 PER_ASKER_SECONDS = 300  # the same question from the same station: answered once in this time
 MAX_ANSWERS = 6  # answers in ten minutes, altogether

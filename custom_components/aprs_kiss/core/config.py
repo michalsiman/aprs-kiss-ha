@@ -9,6 +9,7 @@ import json
 import logging
 import math
 import os
+import re
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from typing import Any
@@ -21,7 +22,7 @@ from .ax25 import Address
 _LOGGER = logging.getLogger(__name__)
 
 APP_NAME = "aprs-kiss"
-VERSION = "2.9.0"
+VERSION = "2.10.0"
 # A beta (a pre-release on GitHub, tag vX.Y.Z-beta): betas take the next patch numbers (1.0.1, 1.0.2 …),
 # the next stable release a higher minor one (1.1.0), so updating always goes up.
 BETA = False
@@ -76,6 +77,8 @@ class Config:
     watch_on_air: bool = False
     watch_near_km: int = 0
     watch_direct: bool = False
+    watch_silent_min: int = 0  # …and when one is not heard for this many minutes (0: never)
+    sos_alerts: bool = True  # a station sending a Mic-E EMERGENCY: a red bar until it is acknowledged
     answer_queries: bool = True  # answer ?APRS?, ?APRSP and the like (by radio only while transmitting)
     accept_incoming: bool = False
     files_accept: bool = False  # Files: other stations may connect and send us a file (YAPP); each is asked about
@@ -204,6 +207,8 @@ class Config:
     sound_acked: bool = True  # … when our message is acknowledged
     msg_retries: str = "30, 60, 120, 240"  # seconds between a message's tries until it is acknowledged
     message_ascii: bool = False  # send messages without accents (radios that show only ASCII)
+    # Message Groups (APRS 1.2 ch. 14): addressees read besides our own callsign; never acknowledged
+    message_groups: str = "ALL, QST, CQ"
     backup_auto: bool = False  # a computer: a backup of all the app's data once a day, into backup_folder
     backup_folder: str = ""  # empty: aprs-kiss-backups in the home folder
     backup_keep: int = 14  # the newest N daily backups stay (0 = all of them)
@@ -257,6 +262,7 @@ class Config:
         if not 1 <= int(self.api_port or 0) <= 65535:
             self.api_port = 8765
         self.backup_keep = max(0, int(self.backup_keep or 0))
+        self.message_groups = ", ".join(self.groups())
         if self.mic_e_status == "emergency" and is_placeholder_call(self.callsign):
             self.mic_e_status = "en_route"  # an EMERGENCY needs a real callsign: help must know who calls
         self.aprsis_filter = " ".join(str(self.aprsis_filter or "").split())[:512]  # one line, single spaces
@@ -325,6 +331,8 @@ class Config:
             self.road_alert_km = 5
         if self.watch_near_km not in watch.NEAR_KM:
             self.watch_near_km = 0
+        if self.watch_silent_min not in watch.SILENT_MINUTES:
+            self.watch_silent_min = 0
         self.direwolf_port = int(self.direwolf_port or 8101)
         if not 0 < self.direwolf_port < 65536:
             raise ValueError("Port out of range")
@@ -335,6 +343,18 @@ class Config:
     @property
     def map_paths(self) -> list[str]:
         return [line for line in self.map_files.splitlines() if line.strip()]
+
+    def groups(self) -> list[str]:
+        """The message groups read (APRS 1.2 ch. 14, Message Groups): names of up to 9 letters, digits or "-",
+        in capitals, each once. Bulletins (BLN…) and weather alerts (NWS…) have their own board, and our own
+        callsign is ours anyway: left out."""
+        out: list[str] = []
+        for word in str(self.message_groups or "").replace(";", ",").replace(",", " ").split():
+            word = word.strip().upper()
+            if (re.fullmatch(r"[A-Z0-9-]{1,9}", word) and not word.startswith(("BLN", "NWS"))
+                    and word != str(self.callsign or "").strip().upper() and word not in out):
+                out.append(word)
+        return out
 
     def retry_delays(self) -> tuple[int, ...]:
         """The message retry schedule: 1–10 waits of 10 s to 1 h (anything else falls back to the default)."""

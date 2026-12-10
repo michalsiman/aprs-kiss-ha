@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.23.0] - 2026-12-10
+
+Stable version: core synced with the app's 2.10.0 (EMERGENCY tracking and silent-station checks, message
+groups, the new message number format, queries per APRS 1.2, dead reckoning). Message groups stay off in Home
+Assistant; nothing changes in its entities.
+
 ## [0.22.0] - 2026-12-09
 
 Stable version: core synced with the app's 2.9.0 (the Raspberry Pi's USB TNC recovery lives in the core but

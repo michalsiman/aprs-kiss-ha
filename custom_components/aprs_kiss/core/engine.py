@@ -201,6 +201,7 @@ class Engine:
         self._offers: dict[str, Callable[[bool], None]] = {}
         self.igate_stats = {"rf_to_is": 0, "is_to_rf": 0, "is_messages": 0}
         self.watch = watch.Watch()  # alerts about the tracked callsigns
+        self.emergencies = watch.Emergencies()  # stations sending a Mic-E EMERGENCY, until acknowledged
         self.query_limiter = queries.Limiter()  # our answers to queries
         self.queried: dict[str, float] = {}  # our own general queries: when last sent
         self.digi_dedupe = digipeater.Dedupe()
@@ -313,7 +314,9 @@ class Engine:
         self.station.on_heard = self._station_heard
         self.station.ascii_messages = conf.message_ascii
         self.station.retry_delays = conf.retry_delays()
-        self.station.on_acked = lambda m: self._emit("acked", {"to": m.to, "msg_id": m.msg_id})
+        self.station.groups = frozenset(conf.groups())
+        self.station.on_acked = self._message_acked
+        self.station.on_failed = self._message_failed
         self._build_bbs()
         self._build_gps()
         self.takgate: takgate.TakGateway | None = None
@@ -348,13 +351,19 @@ class Engine:
         With the weather alerts on, the weather service's alert messages too (g/NWS*: addressed to NWS-WARN,
         NWS_WARN, …; t/n brings only the warnings drawn as areas, and an area filter none – they carry no
         position). Also added to a filter typed in, unless it asks for them already. Only while we are in or
-        near the US (nwsalert.near_us): elsewhere they would be thousands of alerts for places far away."""
+        near the US (nwsalert.near_us): elsewhere they would be thousands of alerts for places far away.
+
+        The message groups (Settings › Messaging: ALL, QST, CQ…) too, the same way: messages to them carry no
+        position either, so they come from anywhere."""
+        groups = self._group_filter()
         if self.config.aprsis_filter:  # typed in whole (Settings › APRS-IS): sent as it is, never moved
             self._is_center = None
             typed = self.config.aprsis_filter.strip()
             asked = any(t.upper().startswith("G/") and "NWS" in t.upper() for t in typed.split())
             if self._want_nws() and not asked:
                 typed = f"{typed} g/NWS*"
+            if groups and groups.upper() not in typed.upper():
+                typed = f"{typed} {groups}"
             return typed
         radius = int(self.config.aprsis_radius_km or 0)
         here = self.my_position()
@@ -364,7 +373,13 @@ class Engine:
         self._is_center = here
         # g/BLN*: the bulletins too (they carry no position, the area alone leaves them out); the board
         # shows only those from stations within its distance
-        return f"r/{here[0]:.3f}/{here[1]:.3f}/{radius} g/BLN*{'/NWS*' if self._want_nws(here) else ''}"
+        return (f"r/{here[0]:.3f}/{here[1]:.3f}/{radius} g/BLN*{'/NWS*' if self._want_nws(here) else ''}"
+                + groups[1:])  # one g/ term: g/BLN*/ALL/QST/CQ
+
+    def _group_filter(self) -> str:
+        """The APRS-IS filter term for the message groups: "g/ALL/QST/CQ", or "" with none."""
+        groups = self.config.groups()
+        return "g/" + "/".join(groups) if groups else ""
 
     def _want_nws(self, here: tuple[float, float] | None = None) -> bool:
         """Ask APRS-IS for the weather service's alerts: on, and we are in or near the US."""
@@ -813,6 +828,7 @@ class Engine:
             self._loaded = True
         self.running = True
         self._spawn(self._heard_save_loop())
+        self._spawn(self._silent_loop())
         if not self.config.configured:
             self._on_update()
             return  # nothing to connect to before the callsign is set
@@ -951,6 +967,29 @@ class Engine:
             await asyncio.sleep(HEARD_SAVE_SECONDS)
             if self._heard_dirty:
                 await self.save_heard()
+
+    async def _silent_loop(self) -> None:
+        """Every half minute: a highlighted callsign not heard for the chosen minutes (Settings › Notifications)."""
+        while True:
+            await asyncio.sleep(30)
+            self.check_silent(time.time())
+
+    def check_silent(self, now: float) -> None:
+        minutes = self.config.watch_silent_min
+        if not minutes:
+            return
+        chosen = watch.calls(self.config.tracked_callsigns)
+        entries = [e for e in self.station.heard.values() if watch.watched(e["call"], chosen)
+                   and (e.get("last_heard") or 0) >= self.started_at]  # heard in this run: only those can go silent
+        for alert in self.watch.check_silent(entries, now, minutes):
+            self._emit("station_alert", alert)
+
+    def acknowledge_emergency(self, call: str | None = None) -> int:
+        """The red EMERGENCY bar seen: acknowledged (one station, or all of them)."""
+        n = self.emergencies.acknowledge(call)
+        if n:
+            self._emit("emergency_ack", {"call": call})
+        return n
 
     async def save(self) -> None:
         if self._save_handle:
@@ -1386,8 +1425,8 @@ class Engine:
     # ─── queries (APRS 1.01 ch. 15) and alerts about chosen stations ─────────
 
     async def _answer_general(self, asker: str, query: str, footprint) -> None:
-        """?APRS? (our position) or ?IGATE? (when we are an iGate), heard by radio: answered by radio only, after
-        a random wait (all the stations around answer the same query), and not too often."""
+        """?APRS? (our position and status) or ?IGATE? (when we are an iGate), heard by radio: answered by radio
+        only, after a random wait (all the stations around answer the same query), and not too often."""
         if (query == "?WX?" or not self.station.tx_enabled or self.exclusive_mode
                 or not queries.inside(footprint, self.my_position())):
             return
@@ -1406,6 +1445,8 @@ class Engine:
                 if not position:
                     return
                 await self._send_own_position(*position, to_is=False)
+                await self.station.send_info(aprs_build.status(self.config.comment or f"aprs-kiss {VERSION}"),
+                                             to_is=False)  # "station's position and status" (APRS 1.2 ch. 15)
         except (TransmitRefused, ConnectionError) as err:
             _LOGGER.debug("Query %s not answered: %s", query, err)
             return
@@ -1454,14 +1495,25 @@ class Engine:
         self.queried[query] = now
 
     def _station_heard(self, entry: dict[str, Any], via: str, previous: float | None) -> None:
-        """A packet of a tracked callsign: an alert when it came on the air, came near or is heard directly."""
+        """A packet of a tracked callsign: an alert when it came on the air, came near or is heard directly.
+        Any station: a Mic-E EMERGENCY begun or ended."""
         self._heard_dirty = True
         if self.takgate:
             self.takgate.notify()
         conf = self.config
-        if not (conf.watch_on_air or conf.watch_near_km or conf.watch_direct) or entry.get("object_of"):
+        if conf.sos_alerts and entry["call"].upper() != str(self.me):
+            change = self.emergencies.heard(entry, time.time())
+            if change == "new":
+                _LOGGER.warning("EMERGENCY from %s", entry["call"])
+                self._emit("emergency", self.emergencies.active[entry["call"].upper()])
+            elif change == "ended":
+                self._emit("emergency_end", {"call": entry["call"]})
+        if entry.get("object_of") or not watch.watched(entry["call"], watch.calls(conf.tracked_callsigns)):
             return
-        if not watch.watched(entry["call"], watch.calls(conf.tracked_callsigns)):
+        back = self.watch.heard_again(entry["call"], time.time())
+        if back and conf.watch_silent_min:
+            self._emit("station_alert", {"call": entry["call"], **back})
+        if not (conf.watch_on_air or conf.watch_near_km or conf.watch_direct):
             return
         for alert in self.watch.check(entry, via, previous, time.time(), self.my_position(),
                                       on_air=conf.watch_on_air, near_km=conf.watch_near_km, direct=conf.watch_direct):
@@ -1470,6 +1522,16 @@ class Engine:
     # ─── APRS messages ────────────────────────────────────────────────────
 
     def _on_message(self, message: dict[str, Any]) -> None:
+        if message.get("group"):  # to a message group (CQ, QST…): read in the group's conversation, nothing more
+            item = {"direction": "in", "from": message["from"], "to": message["group"], "group": message["group"],
+                    "text": message["text"], "time": message["received_at"], "msg_no": message.get("msg_no"),
+                    "via": message.get("via")}
+            item.update(self._distance_to(message["from"]))
+            self.messages.append(item)
+            self._schedule_save()
+            self._emit("message", message)
+            self._emit("aprs_message", {"message": item})
+            return
         kind = queries.directed(message.get("text", ""))
         if kind and self.config.answer_queries:  # a question for the station, not for the operator
             self._spawn(self._answer_directed(message, kind))
@@ -2123,9 +2185,13 @@ class Engine:
 
     async def send_aprs_message(self, to: str, text: str, via: str = "both", path: list[str] | None = None,
                                 want_ack: bool = True) -> dict[str, Any]:
-        """A message (repeated until acknowledged, unless want_ack is False); `path`: by radio over these
-        digipeaters instead of the configured path."""
+        """A message (repeated until acknowledged, unless want_ack is False; a query always goes once, without a
+        message number); `path`: by radio over these digipeaters instead of the configured path."""
         self._not_in_bbs_mode()
+        if self.is_group(to):  # a message group: nobody acknowledges it (APRS 1.2 ch. 14), so it goes once
+            want_ack = False
+        if queries.is_query(text):  # a query goes once, without a message number, in capitals (APRS 1.2 ch. 15)
+            want_ack, text = False, text.strip().upper()
         msg = await self.station.send_message(to, text, want_ack=want_ack, via=via, path=path)
         item = {"direction": "out", "from": str(self.me), "to": msg.to, "text": msg.text, "time": msg.created,
                 "msg_no": msg.msg_id, "via": via}
@@ -2134,14 +2200,19 @@ class Engine:
         self._emit("aprs_message", {"message": item})
         return msg.as_dict()
 
+    def is_group(self, call: str) -> bool:
+        """One of our message groups (Settings › Messaging)."""
+        return str(call or "").strip().upper() in self.config.groups()
+
+    @staticmethod
+    def party(m: dict[str, Any]) -> str:
+        """Whose conversation a message is in: the other station's, or the message group's."""
+        return (m.get("group") or (m["from"] if m["direction"] == "in" else m["to"])).upper()
+
     def delete_conversation(self, call: str) -> int:
-        """Forget all messages with this station (in and out); how many went."""
+        """Forget all messages with this station or group (in and out); how many went."""
         call = call.upper()
-
-        def party(m: dict[str, Any]) -> str:
-            return (m["from"] if m["direction"] == "in" else m["to"]).upper()
-
-        keep = [m for m in self.messages if party(m) != call]
+        keep = [m for m in self.messages if self.party(m) != call]
         gone = len(self.messages) - len(keep)
         self.messages = deque(keep, maxlen=MESSAGE_HISTORY)
         if gone:
@@ -2153,6 +2224,62 @@ class Engine:
     def message_state(self, msg_no: str | None) -> str | None:
         msg = self.station.outgoing.get(str(msg_no)) if msg_no else None
         return msg.shown_state if msg else None
+
+    def pending_count(self, call: str) -> int:
+        """How many of our messages to this station are still repeated, waiting for an ack."""
+        return len(self.station.pending(call))
+
+    def cancel_pending(self, call: str) -> int:
+        """Stop repeating all our messages to this station (Messages › Cancel pending); how many."""
+        return self.station.cancel_pending(call)
+
+    def cancel_message(self, msg_no: str | None) -> bool:
+        """Stop repeating one of our messages; True when it was still pending."""
+        return bool(msg_no) and self.station.cancel(str(msg_no))
+
+    async def resend_message(self, item: dict[str, Any]) -> dict[str, Any]:
+        """Re-TX one of our messages: with its own message number, the same way it went, repeated until
+        acknowledged. A station that got it before (only its ack was lost) sees a duplicate and acknowledges it
+        again. A message sent without a number (a query) simply goes once more."""
+        if item.get("direction") != "out":
+            raise ValueError("Only our own messages are sent again")
+        self._not_in_bbs_mode()
+        via = item.get("via") if item.get("via") in STATION_VIA else "both"
+        msg_no = str(item.get("msg_no") or "")
+        if not msg_no or msg_no.startswith("noack"):
+            return await self.send_aprs_message(item["to"], item["text"], via=via)
+        msg = await self.station.resend(msg_no, item["to"], item["text"], via=via)
+        if item.pop("failed", None):
+            self._schedule_save()
+        self._emit("update", {})
+        return msg.as_dict()
+
+    def _sent_item(self, msg_id: str, to: str) -> dict[str, Any] | None:
+        """Our saved message (in self.messages) with this number to this station, the latest one."""
+        return next((m for m in reversed(self.messages) if m["direction"] == "out" and str(m.get("msg_no")) == msg_id
+                     and m["to"].upper() == to.upper()), None)
+
+    def _message_acked(self, msg) -> None:
+        item = self._sent_item(msg.msg_id, msg.to)
+        if item is not None and item.pop("failed", None):  # it got there after all
+            self._schedule_save()
+        self._emit("acked", {"to": msg.to, "msg_id": msg.msg_id})
+
+    def _message_failed(self, msg) -> None:
+        """Never acknowledged, the retries used up: marked on the saved message, so it stays highlighted (with
+        Re-TX at hand) after a restart too."""
+        item = self._sent_item(msg.msg_id, msg.to)
+        if item is not None:
+            item["failed"] = True
+            self._schedule_save()
+        self._emit("update", {})
+
+    def message_failed(self, item: dict[str, Any]) -> bool:
+        """Our message never acknowledged: failed now, or saved as failed before a restart."""
+        if item.get("direction") != "out":
+            return False
+        state = self.message_state(item.get("msg_no"))
+        return state == "failed" or (state is None and bool(item.get("failed")))
 
     def message_info(self, msg_no: str | None) -> dict[str, Any] | None:
         """Our message's delivery: its state, tries and the digipeater that repeated it."""

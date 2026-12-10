@@ -163,6 +163,12 @@ def from_json(body: dict[str, Any], old: dict[str, Any] | None = None) -> dict[s
 
 # ─── the server ─────────────────────────────────────────────────────────────
 
+def _emergency(item: dict[str, Any]) -> dict[str, Any]:
+    """A station in Mic-E EMERGENCY, as the API gives it."""
+    return {"call": item["call"], "since": _ago(item["since"]), "last": _ago(item.get("last")),
+            "latitude": item.get("latitude"), "longitude": item.get("longitude"), "acknowledged": item["acked"]}
+
+
 def _ago(when: float | None) -> int | None:
     """Seconds since then (None: never)."""
     return None if when is None else max(0, round(time.time() - when))
@@ -296,7 +302,13 @@ class ObjectsApi:
                          "tnc_connected_for": _ago(engine.connection.connected_since),
                          "tnc_last_frame": _ago(engine.connection.last_frame_at),
                          "aprsis_connected": bool(engine.aprsis and engine.aprsis.verified),
-                         "counters": self._counters()}
+                         "counters": self._counters(),
+                         "emergencies": [_emergency(i) for i in engine.emergencies.all()]}
+        if path == PREFIX + "/emergencies/ack":
+            if method != "POST":
+                raise ApiError(405, "POST only")
+            call = (body or {}).get("call") if isinstance(body, dict) else None
+            return 200, {"acknowledged": engine.acknowledge_emergency(str(call) if call else None)}
         if path in (PREFIX + "/stations", PREFIX + "/network", PREFIX + "/packets"):
             if method != "GET":
                 raise ApiError(405, "GET only")
@@ -505,7 +517,8 @@ def openapi() -> dict[str, Any]:
                        "schemas": {"Object": obj_schema, "Station": station_schema}},
         "security": [{"key": []}],
         "paths": {
-            "/status": {"get": {"summary": "Version, callsign, transmitting, TNC and APRS-IS state, counters", "responses": {"200": {"description": "ok"}}}},
+            "/status": {"get": {"summary": "Version, callsign, transmitting, TNC and APRS-IS state, counters, stations in Mic-E EMERGENCY", "responses": {"200": {"description": "ok"}}}},
+            "/emergencies/ack": {"post": {"summary": "Acknowledge the EMERGENCY of one station ({\"call\": …}) or of all (no body)", "responses": {"200": {"description": "ok"}}}},
             "/stations": {"get": {
                 "summary": "The stations heard in the time, each with how it reaches us",
                 "description": "category: direct (our radio, no digipeater), digi (our radio through digipeaters), "

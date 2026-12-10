@@ -10,6 +10,8 @@ import math
 import re
 import unicodedata
 
+from .queries import padded
+
 # APRS messages: at most 67 characters of text; no | ~ { in the text.
 MAX_MESSAGE_TEXT = 67
 MAX_STATUS_TEXT = 62
@@ -49,7 +51,8 @@ def addressee(call: str) -> str:
 
 def message(to: str, text: str, msg_id: str | None) -> str:
     """':ADDRESSEE:text{id'."""
-    body = f":{addressee(to)}:{clean_text(text, MAX_MESSAGE_TEXT)}"
+    # "?APRSH CALL": the callsign padded to nine characters (APRS 1.01 ch. 15)
+    body = f":{addressee(to)}:{padded(clean_text(text, MAX_MESSAGE_TEXT))}"
     return body + (f"{{{msg_id}" if msg_id else "")
 
 
@@ -155,9 +158,21 @@ def fix_mojibake(text: str) -> str:
     return text
 
 
+_ID_CHARS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+
 def message_id(counter: int) -> str:
-    """Message number, 1–5 alphanumeric characters (APRS 1.0: up to 5)."""
-    return str(counter % 100000)
+    """Message number MM: two characters 00–ZZ, so that "MM}AA" (the new message number format, APRS 1.2 ch. 14)
+    fits the five characters of a line number."""
+    n = counter % (len(_ID_CHARS) ** 2)
+    return _ID_CHARS[n // len(_ID_CHARS)] + _ID_CHARS[n % len(_ID_CHARS)]
+
+
+def line_number(msg_id: str, reply_ack: str = "") -> str:
+    """A message's line number as sent: "MM}AA" (AA: the latest number heard from that station, our free ack of
+    it; empty when none – the "}" still tells the other side we understand the format). An old, longer number
+    goes as it is."""
+    return f"{msg_id}}}{reply_ack}" if len(msg_id) <= 2 else msg_id
 
 
 MAX_MESSAGE_PARTS = 5

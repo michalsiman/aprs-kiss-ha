@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import aprslib
@@ -23,12 +24,32 @@ def parse(tnc2: str) -> dict[str, Any]:
         src, _, rest = tnc2.partition(">")
         return {"from": src, "format": "unknown", "text": rest.partition(":")[2], "error": str(err)}
     out = _keep(packet)
+    _reply_ack(packet, out)
     inner = packet.get("subpacket")
     if packet.get("format") == "thirdparty" and isinstance(inner, dict) and inner.get("from"):
         # "}" third-party traffic, typically an iGate putting an internet packet on the air:
         # the station that matters, its position or a message for us, is inside.
         out["thirdparty"] = {**_keep(inner), "raw": inner.get("raw", ""), "path": list(inner.get("path") or [])}
+        _reply_ack(inner, out["thirdparty"])
     return out
+
+
+# the new message number format (APRS 1.2 ch. 14, "{MM}AA"): a message "text{MM}AA", an ack "ackMM}AA"
+_MSG_REPLY = re.compile(r"\{[A-Za-z0-9]{1,5}\}([A-Za-z0-9]{0,5})\s*$")
+_ACK_REPLY = re.compile(r"^(?:ack|rej)[A-Za-z0-9]{1,5}\}([A-Za-z0-9]{0,5})\s*$")
+
+
+def _reply_ack(packet: dict[str, Any], out: dict[str, Any]) -> None:
+    """A message in the new number format: "replyAck" = its AA (the sender's free ack of one of our messages;
+    "" when it has none) and "replyLine" = the whole line number as sent ("MM}AA"), to be acknowledged as is.
+    Not set for the old format ("{MM")."""
+    if packet.get("format") != "message":
+        return
+    body = str(packet.get("raw", "")).partition(":")[2][11:]  # after ":ADDRESSEE:"
+    m = (_ACK_REPLY if packet.get("response") in ("ack", "rej") else _MSG_REPLY).search(body)
+    if m and packet.get("msgNo"):
+        out["replyAck"] = m.group(1)
+        out["replyLine"] = f"{packet['msgNo']}}}{m.group(1)}"
 
 
 def _keep(packet: dict[str, Any]) -> dict[str, Any]:
