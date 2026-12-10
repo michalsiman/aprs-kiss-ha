@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.24.1] - 2026-12-10
+
+Pre-release: core synced with the app's 2.11.1 beta – full trails for trackers heard over APRS-IS, no message
+groups in the automatic APRS-IS filter, weather objects from others show their wind (and objects can carry a
+WXNOW.TXT weather file). Nothing changes in Home Assistant's entities.
+
 ## [0.24.0] - 2026-12-10
 
 Stable version: core synced with the app's 2.11.0 (message groups off by default). Nothing changes in Home

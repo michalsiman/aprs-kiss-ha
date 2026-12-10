@@ -60,4 +60,21 @@ def _keep(packet: dict[str, Any]) -> dict[str, Any]:
             if isinstance(value, bytes):
                 value = value.decode("latin-1")
             out[key] = value
+    _object_wind(out)
     return out
+
+
+KNOT_KMH, MPH_MS = 1.852, 0.44704
+
+
+def _object_wind(out: dict[str, Any]) -> None:
+    """A weather object (`;NAME…*…_ccc/sss…`, a WXNOW.TXT station): aprslib reads its 'ccc/sss' as course and
+    speed (knots), but after the weather symbol they are the wind's direction and speed (mph). Moved into the
+    weather as a weather station's own report has them (wind_direction, wind_speed in m/s)."""
+    weather = out.get("weather")
+    if out.get("format") != "object" or out.get("symbol") != "_" or not isinstance(weather, dict):
+        return
+    if "course" in out and "wind_direction" not in weather:
+        weather["wind_direction"] = out.pop("course")
+    if "speed" in out and "wind_speed" not in weather:
+        weather["wind_speed"] = round(out.pop("speed") / KNOT_KMH * MPH_MS, 4)

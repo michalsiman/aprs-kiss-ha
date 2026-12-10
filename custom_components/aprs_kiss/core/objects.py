@@ -88,9 +88,20 @@ def info(name: str, lat: float, lon: float, symbol: str = "/r", comment: str = "
     return f";{clean_name(name).ljust(NAME_MAX)}{'*' if alive else '_'}{stamp}{pos}{aprs.clean_text(plain(comment), COMMENT_MAX)}"
 
 
-def entry_info(entry: dict[str, Any], now: float | None = None) -> str:
-    return info(entry["name"], entry["lat"], entry["lon"], entry["symbol"], comment_text(entry),
-                alive=not (entry.get("killed") or entry.get("off") or entry.get("retract")), now=now)
+WX_SYMBOL = "/_"
+
+
+def entry_info(entry: dict[str, Any], now: float | None = None, wx: str | None = None) -> str:
+    """The object's information field. A weather object (`wx_file`) carries `wx`, the weather line read from its
+    file, right after the symbol, then its comment (the weather does not count in the comment's 43 characters)."""
+    alive = not (entry.get("killed") or entry.get("off") or entry.get("retract"))
+    text = comment_text(entry)
+    if entry.get("wx_file") and wx:
+        text = f"{wx}{text}"
+        pos = aprs.position(entry["lat"], entry["lon"], WX_SYMBOL, "", messaging=False)[1:]
+        stamp = time.strftime("%d%H%Mz", time.gmtime(time.time() if now is None else now))
+        return f";{clean_name(entry['name']).ljust(NAME_MAX)}{'*' if alive else '_'}{stamp}{pos}{text}"
+    return info(entry["name"], entry["lat"], entry["lon"], entry["symbol"], text, alive=alive, now=now)
 
 
 class Objects:
@@ -120,10 +131,11 @@ class Objects:
             mhz: float | None = None, tone: float | None = None, offset_khz: float | None = None,
             via: str = "both", minutes: int = DEFAULT_MINUTES, now: float | None = None,
             replaces: str | None = None, start: float | None = None, until: float | None = None,
-            off: bool = False) -> dict[str, Any]:
+            off: bool = False, wx_file: str | None = None) -> dict[str, Any]:
         """A new object, or one of ours changed (the same name, or `replaces` when it was renamed: the old name is
-        killed then). `start`/`until` (epoch seconds, optional): when it goes on and off the air. Checked here: a
-        wrong value raises ValueError before anything is sent."""
+        killed then). `start`/`until` (epoch seconds, optional): when it goes on and off the air. `wx_file`: a
+        weather object, its weather read from that WXNOW.TXT each time it goes out (the symbol is then '/_').
+        Checked here: a wrong value raises ValueError before anything is sent."""
         now = time.time() if now is None else now
         name = clean_name(name)
         if not (-90 <= lat <= 90 and -180 <= lon <= 180):
@@ -135,6 +147,9 @@ class Objects:
         if minutes < MIN_RADIO_MINUTES and via != "internet":
             raise ValueError(f"More often than every {MIN_RADIO_MINUTES} minutes only over the internet")
         frequency_text(mhz, tone, offset_khz)  # checks them
+        wx_file = (wx_file or "").strip() or None
+        if wx_file:
+            symbol = WX_SYMBOL
         if until and until <= now:
             raise ValueError("The end date has passed")
         if start and until and until <= start:
@@ -149,6 +164,8 @@ class Objects:
                  "created": old["created"] if old else now, "sent": 0, "next": max(now, start or 0),
                  "last_sent": None, "step": 0, "start": start or None, "until": until or None,
                  "on_air": bool(old and old.get("on_air"))}
+        if wx_file:
+            entry["wx_file"] = wx_file
         if off:  # kept switched off: off the maps if it was out, else quiet
             entry.update(off=True, next=now if entry["on_air"] else None)
         elif entry["next"] > now and entry["on_air"]:  # out already, now to start later: off the maps till then

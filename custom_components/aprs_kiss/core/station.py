@@ -241,12 +241,16 @@ class Station:
         if not packet.get("garbled"):
             # before the copies are skipped: telemetry names, units and values come several in a minute
             self._note_telemetry(entry, packet, now)
-        if packet.get("garbled") or (via == "is" and previous and now - previous < IS_COPIES_SECONDS):
+        key = _copy_key(packet)
+        same = entry.get("copy_key") == key
+        if packet.get("garbled") or (via == "is" and previous and now - previous < IS_COPIES_SECONDS and same):
             # A packet received with bit errors, or another copy of the same packet that a
             # different iGate sent a few seconds later (often with its own additions, such
-            # as LoRa signal reports): keep what the first copy said.
+            # as LoRa signal reports): keep what the first copy said. A new position is no
+            # copy, however soon it comes: a tracker on the move may beacon every few seconds.
             self.heard[call] = entry
             return
+        entry["copy_key"] = key
         if via == "rf" or "last_rf" not in entry:
             # The radio path says more about the station than an internet path.
             entry["last_raw"] = packet["raw"]
@@ -595,6 +599,14 @@ class Station:
 
 TRACK_MAX_KMH = 400  # faster than this between two positions: not one moving station
 TRACK_SLACK_KM = 2  # GPS jitter and rounding allowed on top
+
+
+def _copy_key(packet: dict[str, Any]) -> tuple:
+    """What two copies of one packet share, whichever iGates they came through: the kind of packet and
+    the position (an iGate may add to the comment, not move the station)."""
+    lat, lon = packet.get("latitude"), packet.get("longitude")
+    return (packet.get("format"), None if lat is None else round(float(lat), 5),
+            None if lon is None else round(float(lon), 5))
 
 
 def _impossible(last: list, now: float, lat: float, lon: float) -> bool:

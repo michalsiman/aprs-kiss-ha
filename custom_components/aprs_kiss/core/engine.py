@@ -34,7 +34,7 @@ from typing import Any
 from . import aprs as aprs_build
 from . import aprsfi
 from . import direwolf
-from . import locgrid, logupload, mesnet, ota, queries, thursday, watch
+from . import locgrid, logupload, mesnet, ota, queries, thursday, watch, wxnow
 from . import bulletins as bln
 from . import nwsalert, nwsareas
 from . import objects as objects_mod
@@ -353,17 +353,14 @@ class Engine:
         position). Also added to a filter typed in, unless it asks for them already. Only while we are in or
         near the US (nwsalert.near_us): elsewhere they would be thousands of alerts for places far away.
 
-        The message groups (Settings › Messaging: ALL, QST, CQ…) too, the same way: messages to them carry no
-        position either, so they come from anywhere."""
-        groups = self._group_filter()
+        The message groups (Settings › Messaging: ALL, QST, CQ…) are not asked for: g/ALL would bring them from
+        anywhere in the world, with no way to keep them to a region. A filter typed in may ask for them itself."""
         if self.config.aprsis_filter:  # typed in whole (Settings › APRS-IS): sent as it is, never moved
             self._is_center = None
             typed = self.config.aprsis_filter.strip()
             asked = any(t.upper().startswith("G/") and "NWS" in t.upper() for t in typed.split())
             if self._want_nws() and not asked:
                 typed = f"{typed} g/NWS*"
-            if groups and groups.upper() not in typed.upper():
-                typed = f"{typed} {groups}"
             return typed
         radius = int(self.config.aprsis_radius_km or 0)
         here = self.my_position()
@@ -373,13 +370,7 @@ class Engine:
         self._is_center = here
         # g/BLN*: the bulletins too (they carry no position, the area alone leaves them out); the board
         # shows only those from stations within its distance
-        return (f"r/{here[0]:.3f}/{here[1]:.3f}/{radius} g/BLN*{'/NWS*' if self._want_nws(here) else ''}"
-                + groups[1:])  # one g/ term: g/BLN*/ALL/QST/CQ
-
-    def _group_filter(self) -> str:
-        """The APRS-IS filter term for the message groups: "g/ALL/QST/CQ", or "" with none."""
-        groups = self.config.groups()
-        return "g/" + "/".join(groups) if groups else ""
+        return f"r/{here[0]:.3f}/{here[1]:.3f}/{radius} g/BLN*{'/NWS*' if self._want_nws(here) else ''}"
 
     def _want_nws(self, here: tuple[float, float] | None = None) -> bool:
         """Ask APRS-IS for the weather service's alerts: on, and we are in or near the US."""
@@ -1768,21 +1759,31 @@ class Engine:
         if not self.config.configured:
             return
         self._heard_dirty = True
-        line = f"{self.me}>{aprs_build.TOCALL}:{objects_mod.entry_info(entry)}"
+        line = f"{self.me}>{aprs_build.TOCALL}:{objects_mod.entry_info(entry, wx=entry.get('wx_last'))}"
         packet = parse(line)
         packet.update(raw=line, path=[] if via == "rf" else ["TCPIP"])
         self.station.remember_own(packet, via)
 
     async def _send_object(self, entry: dict[str, Any]) -> None:
         via = entry.get("via") if entry.get("via") in STATION_VIA else "both"
-        await self.station.send_info(objects_mod.entry_info(entry), **STATION_VIA[via])
+        wx = None
+        if entry.get("wx_file") and not (entry.get("killed") or entry.get("off") or entry.get("retract")):
+            try:
+                wx = wxnow.read(entry["wx_file"])
+            except ValueError as err:  # nothing fresh to say: not sent, tried again in a minute
+                entry["wx_error"] = str(err)
+                raise ConnectionError(str(err)) from err
+            entry.pop("wx_error", None)
+            entry["wx_last"] = wx
+        await self.station.send_info(objects_mod.entry_info(entry, wx=wx), **STATION_VIA[via])
         self._note_object(entry, "rf" if via != "internet" and self.station.tx_enabled else "is")
 
     async def send_object(self, name: str, lat: float, lon: float, symbol: str = "/r", comment: str = "", *,
                           mhz: float | None = None, tone: float | None = None, offset_khz: float | None = None,
                           via: str = "both", minutes: int = objects_mod.DEFAULT_MINUTES,
                           replaces: str | None = None, start: float | None = None,
-                          until: float | None = None, enabled: bool = True) -> dict[str, Any]:
+                          until: float | None = None, enabled: bool = True,
+                          wx_file: str | None = None) -> dict[str, Any]:
         """Our object (new, changed or moved): sent now – or from `start` – then repeated until it is deleted,
         switched off or `until` comes. Not sent (transmitting off and no internet): nothing changes and the error
         goes up."""
@@ -1793,7 +1794,7 @@ class Engine:
         now = time.time()
         entry = self.objects.put(name, lat, lon, symbol, comment, mhz=mhz, tone=tone, offset_khz=offset_khz,
                                  via=via, minutes=minutes, now=now, replaces=replaces, start=start, until=until,
-                                 off=not enabled)
+                                 off=not enabled, wx_file=wx_file)
         if entry["next"] is None or entry["next"] > now:  # it starts later (or is kept off): nothing on the air now
             if replaces and replaces.strip() != entry["name"]:
                 await self.object_tick(now)

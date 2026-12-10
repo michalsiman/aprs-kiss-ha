@@ -22,10 +22,10 @@ from .ax25 import Address
 _LOGGER = logging.getLogger(__name__)
 
 APP_NAME = "aprs-kiss"
-VERSION = "2.11.0"
+VERSION = "2.11.1"
 # A beta (a pre-release on GitHub, tag vX.Y.Z-beta): betas take the next patch numbers (1.0.1, 1.0.2 …),
 # the next stable release a higher minor one (1.1.0), so updating always goes up.
-BETA = False
+BETA = True
 VERSION_LABEL = f"{VERSION} beta" if BETA else VERSION
 MIN_BEACON_MINUTES = 10
 
@@ -165,6 +165,7 @@ class Config:
     map_radar: bool = False  # weather radar over the online map (NEXRAD in the US, LibreWXR elsewhere)
     radar_opacity: int = 35  # how strongly the radar covers the map (per cent, 10–90): the roads still show
     map_max_age_min: int = 120  # the map and the station list show stations heard in the last … minutes (0 = all)
+    map_ghost_min: int = 0  # a station not heard for … minutes is drawn faded on the map (0 = never)
     map_objects: bool = True  # APRS objects on the map (the filter's "Show objects"); off hides them all
     map_filters: str = ""  # before 2.5: the map showed only these kinds ("weather,road"); read once into hidden_types
     # the filter shared by the map and the station list (mapfilter.py): what is hidden; empty = everything shown
