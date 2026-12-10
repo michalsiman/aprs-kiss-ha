@@ -22,10 +22,10 @@ from .ax25 import Address
 _LOGGER = logging.getLogger(__name__)
 
 APP_NAME = "aprs-kiss"
-VERSION = "2.10.0"
+VERSION = "2.10.1"
 # A beta (a pre-release on GitHub, tag vX.Y.Z-beta): betas take the next patch numbers (1.0.1, 1.0.2 …),
 # the next stable release a higher minor one (1.1.0), so updating always goes up.
-BETA = False
+BETA = True
 VERSION_LABEL = f"{VERSION} beta" if BETA else VERSION
 MIN_BEACON_MINUTES = 10
 
@@ -163,6 +163,7 @@ class Config:
     map_count: bool = True  # under the map's buttons: how many stations are on the map
     map_weather: bool = True  # the map's corner shows the temperature from the weather stations around us
     map_radar: bool = False  # weather radar over the online map (NEXRAD in the US, LibreWXR elsewhere)
+    radar_opacity: int = 35  # how strongly the radar covers the map (per cent, 10–90): the roads still show
     map_max_age_min: int = 120  # the map and the station list show stations heard in the last … minutes (0 = all)
     map_objects: bool = True  # APRS objects on the map (the filter's "Show objects"); off hides them all
     map_filters: str = ""  # before 2.5: the map showed only these kinds ("weather,road"); read once into hidden_types
@@ -207,8 +208,10 @@ class Config:
     sound_acked: bool = True  # … when our message is acknowledged
     msg_retries: str = "30, 60, 120, 240"  # seconds between a message's tries until it is acknowledged
     message_ascii: bool = False  # send messages without accents (radios that show only ASCII)
-    # Message Groups (APRS 1.2 ch. 14): addressees read besides our own callsign; never acknowledged
-    message_groups: str = "ALL, QST, CQ"
+    # Message Groups (APRS 1.2 ch. 14): addressees read besides our own callsign; never acknowledged. None unless
+    # chosen: over APRS-IS they come from the whole world
+    message_groups: str = ""
+    groups_opt_in: bool = True  # saved from 2.10.1 on; missing = 2.10.0 saved its "ALL, QST, CQ" default (cleared)
     backup_auto: bool = False  # a computer: a backup of all the app's data once a day, into backup_folder
     backup_folder: str = ""  # empty: aprs-kiss-backups in the home folder
     backup_keep: int = 14  # the newest N daily backups stay (0 = all of them)
@@ -306,6 +309,7 @@ class Config:
         self.position_ambiguity = min(4, max(0, int(self.position_ambiguity or 0)))
         self.bulletin_km = max(0, int(self.bulletin_km or 0))
         self.alert_opacity = min(60, max(0, int(self.alert_opacity if self.alert_opacity is not None else 15)))
+        self.radar_opacity = min(90, max(10, int(self.radar_opacity if self.radar_opacity is not None else 35)))
         if self.telemetry_via not in ("", "internet", "radio", "both"):
             self.telemetry_via = ""
         minutes = int(self.telemetry_minutes or 20)
@@ -441,6 +445,9 @@ class Config:
             # saved before the shared filter: "show only these kinds" becomes "hide the other types"
             out.hidden_types = mapfilter.join_types(mapfilter.from_kinds(mapfilter.parse(out.map_filters)))
         out.map_filters = ""
+        if "groups_opt_in" not in data and out.groups() == ["ALL", "QST", "CQ"]:
+            # 2.10.0 read ALL, QST and CQ by default (and saved them): off now, as for a new install
+            out.message_groups = ""
         return out
 
 

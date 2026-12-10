@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.23.1] - 2026-12-10
+
+Pre-release: core synced with the app's 2.10.1 beta (message groups off by default; a radar strength setting the
+integration does not use). Nothing changes in Home Assistant's entities.
+
 ## [0.23.0] - 2026-12-10
 
 Stable version: core synced with the app's 2.10.0 (EMERGENCY tracking and silent-station checks, message
