@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.24.2] - 2026-12-10
+
+Pre-release: core synced with the app's 2.11.2 beta (only its version; the changes are in the app's screens).
+Nothing changes in Home Assistant's entities.
+
 ## [0.24.1] - 2026-12-10
 
 Pre-release: core synced with the app's 2.11.1 beta – full trails for trackers heard over APRS-IS, no message
