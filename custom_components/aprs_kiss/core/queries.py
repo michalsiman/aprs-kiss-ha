@@ -12,6 +12,8 @@ Directed queries go as a message to one station:
   ?APRST, ?PING? – the route the query took to it (a message back)
   ?APRSO  – its objects           ?APRSM – messages it has waiting for the asker
   ?APRSH CALL – whether it heard CALL (the callsign padded to nine characters)
+  ?APRSV – the program and its version (not in APRS 1.2, but asked by many: answered with a message)
+?WX? is answered only by a weather station: ours is an object carrying a WXNOW.TXT file (objects.py).
 Queries (and the answers) go once, without a message number: nobody acknowledges them.
 
 Answers are limited: one per kind and asker in a few minutes, and only so many in ten minutes altogether, so a
@@ -25,7 +27,8 @@ import re
 from typing import Any
 
 GENERAL = ("?APRS?", "?IGATE?", "?WX?")
-DIRECTED = {"?APRSP": "position", "?APRSS": "status", "?APRSD": "direct", "?APRST": "trace", "?PING?": "trace"}
+DIRECTED = {"?APRSP": "position", "?APRSS": "status", "?APRSD": "direct", "?APRST": "trace", "?PING?": "trace",
+            "?APRSV": "version"}
 # what the app can ask one station, in the order of its menu
 ASK = ("?APRSP", "?APRSS", "?APRSD")
 # the directed queries of APRS 1.2 ch. 15, as (query, text key), in the order of the "All queries" dialog;
@@ -124,6 +127,11 @@ def directs(heard: dict[str, dict[str, Any]], now: float) -> str:
             break
         text += " " + call
     return text
+
+
+def version(label: str) -> str:
+    """The answer to ?APRSV: the program and its version."""
+    return f"APRS & Packet {label} (aprs-kiss)"
 
 
 def trace(sender: str, to: str, path: list[str]) -> str:

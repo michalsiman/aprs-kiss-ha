@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.24.5] - 2026-12-11
+
+Pre-release: core synced with the app's 2.11.5 beta – ?APRSV answered with the version, ?WX? answered when an
+object carries a WXNOW.TXT weather file. Nothing changes in Home Assistant's entities.
+
 ## [0.24.4] - 2026-12-11
 
 Pre-release: core synced with the app's 2.11.4 beta (the app's last heard box: which packets count and the way

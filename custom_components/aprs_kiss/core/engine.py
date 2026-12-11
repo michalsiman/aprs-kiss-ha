@@ -50,7 +50,7 @@ from .station import _track as station_track
 from . import takgate
 from . import vara as vara_mod
 from .gps import GpsFix, GpsReader, PushedGps
-from .config import MIN_BEACON_MINUTES, VERSION, Config, data_dir, load_heard, load_state, save_heard, save_state
+from .config import MIN_BEACON_MINUTES, VERSION, VERSION_LABEL, Config, data_dir, load_heard, load_state, save_heard, save_state
 from .connection import KissConnection, TncSettings
 from .parser import parse
 from .services import SERVICES
@@ -1416,18 +1416,30 @@ class Engine:
     # ─── queries (APRS 1.01 ch. 15) and alerts about chosen stations ─────────
 
     async def _answer_general(self, asker: str, query: str, footprint) -> None:
-        """?APRS? (our position and status) or ?IGATE? (when we are an iGate), heard by radio: answered by radio
-        only, after a random wait (all the stations around answer the same query), and not too often."""
-        if (query == "?WX?" or not self.station.tx_enabled or self.exclusive_mode
-                or not queries.inside(footprint, self.my_position())):
+        """?APRS? (our position and status), ?IGATE? (when we are an iGate) or ?WX? (when one of our objects is a
+        weather station, WXNOW.TXT), heard by radio: answered by radio only, after a random wait (all the stations
+        around answer the same query), and not too often."""
+        if not self.station.tx_enabled or self.exclusive_mode or not queries.inside(footprint, self.my_position()):
             return
         if query == "?IGATE?" and not (self.igate_rx and self.aprsis and self.aprsis.verified):
+            return
+        stations = [e for e in self.objects.on() if e.get("wx_file") and not self.objects.waiting(e)]
+        if query == "?WX?" and not stations:
             return
         if not self.query_limiter.allow("*", query, time.time()):
             return
         await asyncio.sleep(random.uniform(5, 30))
         try:
-            if query == "?IGATE?":
+            if query == "?WX?":  # our weather station: its weather read fresh, the object sent by radio now
+                for entry in stations:
+                    try:
+                        wx = wxnow.read(entry["wx_file"])
+                    except ValueError as err:  # the file not updated: nothing true to say
+                        _LOGGER.debug("?WX? not answered for %s: %s", entry["name"], err)
+                        continue
+                    entry["wx_last"] = wx
+                    await self.station.send_info(objects_mod.entry_info(entry, wx=wx), to_is=False)
+            elif query == "?IGATE?":
                 local = sum(1 for e in self.station.heard.values() if queries.heard_directly(e)
                             and time.time() - (e.get("last_rf") or 0) <= queries.DIRECT_SECONDS)
                 await self.station.send_info(queries.igate(self.igate_stats["is_to_rf"], local), to_is=False)
@@ -1464,6 +1476,8 @@ class Engine:
             elif kind == "direct":
                 await self.station.send_message(asker, queries.directs(self.station.heard, time.time()),
                                                 want_ack=False, via=via)
+            elif kind == "version":
+                await self.station.send_message(asker, queries.version(VERSION_LABEL), want_ack=False, via=via)
             else:  # trace: the route the query came by, as its header says ("N0CALL>APRS,DIGI*,WIDE2*")
                 head = (message.get("raw") or "").partition(":")[0]
                 route = head if ">" in head else queries.trace(asker, "APRS", list(message.get("path") or []))
