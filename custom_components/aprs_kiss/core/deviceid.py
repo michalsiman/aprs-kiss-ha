@@ -105,6 +105,22 @@ def _mic_e(info: str) -> dict[str, Any] | None:
     return None
 
 
+def mic_e_comment(info: str, comment: str) -> str:
+    """A Mic-E comment without the device's marks (APRS 1.2 ch. 10: "APRS display applications should remove
+    any extra prefix and suffix before displaying the text"). The prefix is the 10th character of the information
+    field: > or ] (Kenwood, maybe with a one-character suffix: TH-D74 ">…^"), or ` or ' (other makers, with a
+    two-character suffix: Yaesu FT3D "`…_0"). `comment` is the text as parsed (the altitude, which follows the
+    prefix, already taken out): ">testing^" from a TH-D74 → "testing"."""
+    text = (comment or "").rstrip("\r\n")
+    prefix = info[9:10]
+    if not text or not prefix or prefix not in "`'>]" or text[0] != prefix:
+        return text
+    _ensure()
+    if prefix in "`'":
+        return text[1:-2] if len(text) >= 3 and text[-2:] in _mice else text[1:]
+    return text[1:-1] if len(text) > 1 and prefix + text[-1] in _legacy else text[1:]
+
+
 def identify(destination: str, info: str = "") -> dict[str, Any] | None:
     """{"vendor", "model", "class", …} of the device that sent a packet, or None when not known.
     `destination` is the AX.25 destination (an SSID is ignored), `info` the information field."""

@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.24.3] - 2026-12-11
+
+Pre-release: core synced with the app's 2.11.3 beta – Mic-E comments without the radio's own marks (`>testing^`
+from a TH-D74 is now `testing`). Nothing changes in Home Assistant's entities.
+
 ## [0.24.2] - 2026-12-10
 
 Pre-release: core synced with the app's 2.11.2 beta (only its version; the changes are in the app's screens).

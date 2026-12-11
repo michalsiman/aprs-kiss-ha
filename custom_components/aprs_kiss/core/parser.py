@@ -8,6 +8,8 @@ from typing import Any
 import aprslib
 from aprslib.exceptions import ParseError, UnknownFormat
 
+from . import deviceid
+
 KEEP = (
     "from", "to", "via", "format", "latitude", "longitude", "symbol", "symbol_table", "comment",
     "speed", "course", "altitude", "posambiguity", "messagecapable", "status", "addresse",
@@ -24,14 +26,26 @@ def parse(tnc2: str) -> dict[str, Any]:
         src, _, rest = tnc2.partition(">")
         return {"from": src, "format": "unknown", "text": rest.partition(":")[2], "error": str(err)}
     out = _keep(packet)
+    _mic_e_comment(out, tnc2.partition(":")[2])
     _reply_ack(packet, out)
     inner = packet.get("subpacket")
     if packet.get("format") == "thirdparty" and isinstance(inner, dict) and inner.get("from"):
         # "}" third-party traffic, typically an iGate putting an internet packet on the air:
         # the station that matters, its position or a message for us, is inside.
         out["thirdparty"] = {**_keep(inner), "raw": inner.get("raw", ""), "path": list(inner.get("path") or [])}
+        _mic_e_comment(out["thirdparty"], str(inner.get("raw", "")).partition(":")[2])
         _reply_ack(inner, out["thirdparty"])
     return out
+
+
+def _mic_e_comment(out: dict[str, Any], info: str) -> None:
+    """A Mic-E comment without the device's prefix and suffix (">…^" from a TH-D74 is not the station's text)."""
+    if out.get("format") == "mic-e" and out.get("comment"):
+        text = deviceid.mic_e_comment(info, out["comment"])
+        if text.strip():
+            out["comment"] = text
+        else:
+            out.pop("comment")
 
 
 # the new message number format (APRS 1.2 ch. 14, "{MM}AA"): a message "text{MM}AA", an ack "ackMM}AA"
