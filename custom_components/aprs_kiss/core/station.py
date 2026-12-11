@@ -17,7 +17,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import aprs, deadreckon, deviceid, history, multiline, queries
+from . import aprs, deadreckon, deviceid, history, lastheard, multiline, queries
 from .ax25 import Address, Frame
 
 _LOGGER = logging.getLogger(__name__)
@@ -117,6 +117,8 @@ class Station:
         # Message Groups (APRS 1.2 ch. 14): messages to these addressees are read too, never acknowledged
         self.groups: frozenset[str] = frozenset()
         self.on_heard: Callable[[dict[str, Any], str, float | None], None] | None = None
+        # the packet on_heard is called for: the way it came (lastheard.snapshot), for the last-heard box
+        self.heard_now: dict[str, Any] = {}
         self.heard: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self.outgoing: OrderedDict[str, OutgoingMessage] = OrderedDict()
         # the new message number format (APRS 1.2 ch. 14): per station, the latest message number it sent us in
@@ -306,6 +308,7 @@ class Station:
         while len(self.heard) > MAX_HEARD:
             self.heard.popitem(last=False)
         if self.on_heard:
+            self.heard_now = lastheard.snapshot(packet, call, via, now)
             try:
                 self.on_heard(entry, via, heard_before)
             except Exception:  # noqa: BLE001 - an alert must not stop the receiving

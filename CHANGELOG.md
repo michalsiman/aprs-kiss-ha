@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.24.4] - 2026-12-11
+
+Pre-release: core synced with the app's 2.11.4 beta (the app's last heard box: which packets count and the way
+they came). Nothing changes in Home Assistant's entities.
+
 ## [0.24.3] - 2026-12-11
 
 Pre-release: core synced with the app's 2.11.3 beta – Mic-E comments without the radio's own marks (`>testing^`

@@ -156,6 +156,10 @@ class Units:
         """Wind (m/s inside): mph with miles, else m/s."""
         return f"{ms * 3.6 / KM_PER_MI:.0f} mph" if self.miles else f"{self._num(ms, 1)} m/s"
 
+    def rain(self, mm: float) -> str:
+        """Rain (mm inside): inches with miles, else mm."""
+        return f"{self._num(mm / 25.4, 2)} in" if self.miles else f"{self._num(mm, 1)} mm"
+
     # ─── temperature ─────
 
     def temperature_value(self, celsius: float) -> float:

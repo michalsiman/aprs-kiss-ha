@@ -22,7 +22,7 @@ from .ax25 import Address
 _LOGGER = logging.getLogger(__name__)
 
 APP_NAME = "aprs-kiss"
-VERSION = "2.11.3"
+VERSION = "2.11.4"
 # A beta (a pre-release on GitHub, tag vX.Y.Z-beta): betas take the next patch numbers (1.0.1, 1.0.2 …),
 # the next stable release a higher minor one (1.1.0), so updating always goes up.
 BETA = True
@@ -238,6 +238,7 @@ class Config:
     sound_tak: bool = True  # … for a new TAK GeoChat message
     sound_road: bool = True  # … for a road incident ahead (tracker)
     sound_meet: bool = True  # … for a moving station ahead (tracker)
+    last_heard_box: str = "off"  # the last station heard, in a box over the map: "off", "rf" (by radio), "all"
     menu_hidden: bool = False  # a computer: the menu hidden behind ☰, sliding in from the side as on a phone
     theme: str = "auto"  # auto (as the desktop), light, dark
     color_scheme: str = "sage"  # sage, slate, sand, classic (the app theme's colours)
@@ -270,6 +271,8 @@ class Config:
         if self.mic_e_status == "emergency" and is_placeholder_call(self.callsign):
             self.mic_e_status = "en_route"  # an EMERGENCY needs a real callsign: help must know who calls
         self.aprsis_filter = " ".join(str(self.aprsis_filter or "").split())[:512]  # one line, single spaces
+        if self.last_heard_box not in ("off", "rf", "all"):
+            self.last_heard_box = "off"
         if self.start_mode not in ("last", "tracker", "digi", "igate", "digigate", "bbs"):
             self.start_mode = "last"
         self.backup_folder = str(self.backup_folder or "").strip()
