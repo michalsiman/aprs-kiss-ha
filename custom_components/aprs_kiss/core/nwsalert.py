@@ -10,7 +10,9 @@ level, the text: when it ends, what it is, then the areas it covers –
 - the kind: TORNADO, SEVERE_THUNDERSTORM, WINTER_STORM, … (underscores for spaces);
 - the areas: a state, C (county) or Z (forecast zone, also marine and fire zones), a number. Written plain
   (AL_C043), compressed (ALC043), with ranges and lists (ARZ003>007-012 = ARZ003 … ARZ007 and ARZ012;
-  AL_C043>C045 too). Every area of every field is kept.
+  AL_C043>C045 too). The numbers may come without their leading zeros, and one list may go on into another
+  state (aprs-is.net/wx: COZ91-92-KSZ27>29-41-42, TXC67-183-203-315-459-LAC17). Every area of every field
+  is kept.
 
 The level is the addressee's: WARN and CIVIL (red), WATCH (yellow), ADVIS (blue), CANCL, TEST; a kind
 with CANCEL in it is a cancel too (NWS-ADVIS …,WIND_ADVIS_CANCEL,…). A cancel ends the alerts it names: the
@@ -32,9 +34,9 @@ LEVELS = (("WARN", "warn"), ("CIVI", "warn"), ("WATC", "watch"), ("ADVI", "advis
           ("TEST", "test"))
 MAX_RANGE = 200  # one range covers at most this many areas (a typo must not make thousands)
 END_RE = re.compile(r"^(\d{2})(\d{2})(\d{2})z$", re.IGNORECASE)
-PLAIN_RE = re.compile(r"^([A-Z]{2})_([A-Z])(\d{1,3})((?:[>-][A-Z]?\d{1,3})*)$")
-COMPRESSED_RE = re.compile(r"^([A-Z]{2})([A-Z])(\d{3})((?:[>-][A-Z]?\d{1,3})*)$")
-STEP_RE = re.compile(r"([>-])[A-Z]?(\d{1,3})")
+# one step of an area list: "-" (another area) or ">" (up to this one), then a number – with a new state and
+# kind before it ("KSZ27", "KS_Z27"), with a kind alone ("C045": AL_C043>C045), or bare ("29")
+AREA_RE = re.compile(r"([>-]?)(?:([A-Z]{2})_?([A-Z])|([A-Z]))?(\d{1,3})")
 SEQ_RE = re.compile(r"\{([A-Za-z0-9]{1,5})\}?\s*$")
 KIND_RE = re.compile(r"^[A-Z0-9_]{2,40}$")
 NO_END_LASTS = 24 * 3600  # an alert without its end time: a day from when it was heard
@@ -98,25 +100,33 @@ def end_time(text: str, now: float) -> float | None:
 def areas_of(field: str) -> list[str]:
     """One field's areas, each as state + type + three digits ('ALC043'); [] when it is not areas."""
     field = field.strip().upper()
-    m = PLAIN_RE.match(field) or COMPRESSED_RE.match(field)
-    if not m:
-        return []
-    state, kind, first, rest = m.groups()
-    numbers: list[int] = []
-    last = int(first)
-    numbers.append(last)
-    for sign, number in STEP_RE.findall(rest):
+    state = kind = ""
+    last: int | None = None
+    seen: dict[str, None] = {}
+    pos = 0
+    while pos < len(field):
+        m = AREA_RE.match(field, pos)
+        if not m or m.end() == pos:
+            return []
+        sign, new_state, new_kind, kind_only, number = m.groups()
+        if (pos == 0) == bool(sign) or (pos == 0 and not new_state):
+            return []  # a list starts with a state and goes on with "-" or ">"
         n = int(number)
         if sign == ">":
-            if not 0 < n - last <= MAX_RANGE:
+            if new_state and (new_state, new_kind) != (state, kind) or kind_only and kind_only != kind:
+                return []  # a range from one state or kind into another: not an area list
+            if last is None or not 0 < n - last <= MAX_RANGE:
                 return []  # backwards or huge: not trusted
-            numbers += range(last + 1, n + 1)
+            numbers = range(last + 1, n + 1)
         else:
-            numbers.append(n)
-        last = n
-    seen: dict[str, None] = {}
-    for n in numbers:
-        seen[f"{state}{kind}{n:03d}"] = None
+            if new_state:
+                state, kind = new_state, new_kind
+            elif kind_only:
+                kind = kind_only
+            numbers = (n,)
+        for k in numbers:
+            seen[f"{state}{kind}{k:03d}"] = None
+        last, pos = n, m.end()
     return list(seen)
 
 

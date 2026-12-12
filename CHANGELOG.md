@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.24.10] - 2026-12-12
+
+Pre-release: core synced with the app's 2.11.10 beta – the NWS weather alert area lists are read whole (numbers
+without leading zeros, lists going on into another state) and SKY statements are recognised.
+
 ## [0.24.9] - 2026-12-12
 
 Pre-release: core synced with the app's 2.11.9 beta (the core gains the app's network KISS TNC server; Home Assistant
