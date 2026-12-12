@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.24.6] - 2026-12-12
+
+Pre-release: core synced with the app's 2.11.6 beta (the app's list of APRS services, now in groups with every
+command's arguments). Nothing changes in Home Assistant's entities.
+
 ## [0.24.5] - 2026-12-11
 
 Pre-release: core synced with the app's 2.11.5 beta – ?APRSV answered with the version, ?WX? answered when an
