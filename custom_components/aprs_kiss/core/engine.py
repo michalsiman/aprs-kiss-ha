@@ -34,7 +34,7 @@ from typing import Any
 from . import aprs as aprs_build
 from . import aprsfi
 from . import direwolf
-from . import lastheard, locgrid, logupload, mesnet, ota, queries, thursday, watch, wxnow
+from . import kissserver, lastheard, locgrid, logupload, mesnet, ota, queries, thursday, watch, wxnow
 from . import bulletins as bln
 from . import nwsalert, nwsareas
 from . import objects as objects_mod
@@ -263,22 +263,30 @@ class Engine:
     # ─── building from the config ─────────────────────────────────────────
 
     @property
+    def kiss_mode(self) -> bool:
+        """Network KISS server "full": the app is only a KISS TNC for programs on the network – it hears, sends
+        and answers nothing of its own (no APRS, APRS-IS, beacon, digipeater, BBS, TAK) until switched back."""
+        return self.config.kiss_server == "full"
+
+    @property
     def bbs_mode(self) -> bool:
         """BBS SERVER on: the radio sits on the BBS frequency and the app is only the BBS -
         no APRS, APRS-IS, iGate, beacon, messages, terminal or chat until it is switched off."""
-        return bool(self.config.bbs_enabled and self.config.configured)
+        return bool(self.config.bbs_enabled and self.config.configured and not self.kiss_mode)
 
     @property
     def tak_mode(self) -> bool:
         """TAK on: the app is a TAK station over the radio (positions and GeoChat) and nothing else.
         BBS SERVER wins if both were switched on in the settings file."""
-        return bool(self.config.tak_enabled and self.config.configured and not self.bbs_mode)
+        return bool(self.config.tak_enabled and self.config.configured and not self.bbs_mode and not self.kiss_mode)
 
     @property
     def exclusive_mode(self) -> str:
-        return "bbs" if self.bbs_mode else "tak" if self.tak_mode else ""
+        return "kiss" if self.kiss_mode else "bbs" if self.bbs_mode else "tak" if self.tak_mode else ""
 
     def _not_in_bbs_mode(self) -> None:
+        if self.kiss_mode:
+            raise TransmitRefused("The network KISS server is on: everything else is off")
         if self.bbs_mode:
             raise TransmitRefused("BBS SERVER is on: everything else is off")
         if self.tak_mode:
@@ -287,7 +295,7 @@ class Engine:
     def _build(self, tx_enabled: bool) -> None:
         conf = self.config
         self.me = Address.parse(conf.callsign or "NOCALL")
-        bbs = bool((conf.bbs_enabled or conf.tak_enabled) and conf.configured)  # an exclusive mode
+        bbs = bool((conf.bbs_enabled or conf.tak_enabled) and conf.configured) or self.kiss_mode  # an exclusive mode
         self.accept_incoming = (conf.accept_incoming or conf.files_accept) and not bbs
         self.igate_rx = conf.igate_rx and not bbs
         self.igate_tx = conf.igate_tx and not bbs
@@ -317,10 +325,14 @@ class Engine:
         self.station.groups = frozenset(conf.groups())
         self.station.on_acked = self._message_acked
         self.station.on_failed = self._message_failed
+        self.kiss_server: kissserver.KissServer | None = None
+        if conf.kiss_server in ("rx", "full"):
+            self.kiss_server = kissserver.KissServer(conf.kiss_server, int(conf.kiss_server_port),
+                                                     self._kiss_transmit, self._on_update)
         self._build_bbs()
         self._build_gps()
         self.takgate: takgate.TakGateway | None = None
-        if (conf.tak_net_out or conf.tak_net_in) and not self.bbs_mode:
+        if (conf.tak_net_out or conf.tak_net_in) and not self.bbs_mode and not self.kiss_mode:
             self.takgate = takgate.TakGateway(
                 takgate.targets(conf.tak_net_targets, self.on_phone), conf.tak_net_in,
                 lambda: list(self.station.heard.values()), self._tak_net_event, send=conf.tak_net_out,
@@ -825,6 +837,10 @@ class Engine:
             return  # nothing to connect to before the callsign is set
         if self.config.tnc_enabled:  # off: no TNC wanted (its settings kept); APRS-IS and the rest go on
             await self.connection.start()
+        if self.kiss_server and self.config.kiss_port_clash():
+            self.kiss_server.last_error = f"port {self.kiss_server.port} is the TNC's own"
+        elif self.kiss_server:
+            await self.kiss_server.start()
         if self.aprsis:
             await self.aprsis.start()
         if self.config.beacon_minutes and not self.exclusive_mode:
@@ -863,6 +879,8 @@ class Engine:
     async def stop(self) -> None:
         self.running = False
         self.mesnet.close()
+        if self.kiss_server:
+            await self.kiss_server.stop()
         if self.api:
             await self.api.stop()
             self.api = None
@@ -1050,6 +1068,7 @@ class Engine:
             } if self.gps else ({"error": self.gps_error} if self.gps_error else None),
             "takgate": {"sent": self.takgate.sent_count, "heard": self.takgate.heard_count,
                         "error": self.takgate.last_error} if self.takgate else None,
+            "kiss_server": self.kiss_server.status() if self.kiss_server else None,
             "vara": {"link": self.vara.link_up, "error": self.vara.last_error, "state": self.vara.state,
                      "ptt": self.vara.ptt, "busy": self.vara.busy} if self.vara else None,
         }
@@ -1063,6 +1082,11 @@ class Engine:
         await self.connection.send(raw)
         self.packet_log.add(raw, out=True)
         self._monitor(self._monitor_line(Frame.decode(raw)), outgoing=True)
+
+    async def _kiss_transmit(self, raw: bytes) -> None:
+        """A frame from a program on the network (KISS server "full"): sent as it came, TX switch obeyed."""
+        await self.send_frame(raw)
+        self.station.stats["sent"] = self.station.stats.get("sent", 0) + 1
 
     async def _send_quietly(self, raw: bytes) -> None:
         try:
@@ -1090,6 +1114,12 @@ class Engine:
             self._monitor(f"? undecodable frame ({err}): {raw.hex()}")
             return
         self._monitor(self._monitor_line(frame))
+        if self.kiss_server:
+            self.kiss_server.heard(raw)
+        if self.kiss_mode:
+            self.station.stats["received"] = self.station.stats.get("received", 0) + 1
+            self._on_update()
+            return  # only the programs on the network get it
         self._packet_heard(frame)
         if self.bbs_mode:
             if self.bbs_call and frame.destination == self.bbs_call and not frame.is_ui:
@@ -2331,7 +2361,7 @@ class Engine:
     def aprsfi_wanted(self, conversation: str = "") -> None:
         """The user is about to look at messages (all, or one conversation): fetch the history unless it was
         asked lately. Never on a timer: aprs.fi wants requests only when somebody needs the answer."""
-        if not (self.running and self.aprsfi_on):
+        if not (self.running and self.aprsfi_on) or self.kiss_mode:
             return
         key = conversation.upper()
         wait = min(APRSFI_LONGEST, APRSFI_EVERY * 2 ** self._aprsfi_fails)

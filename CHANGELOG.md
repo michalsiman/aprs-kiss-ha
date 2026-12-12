@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.24.9] - 2026-12-12
+
+Pre-release: core synced with the app's 2.11.9 beta (the core gains the app's network KISS TNC server; Home Assistant
+does not start it). Nothing changes in Home Assistant's entities.
+
 ## [0.24.8] - 2026-12-12
 
 Pre-release: core synced with the app's 2.11.8 beta (the app's own update on a Raspberry Pi station server lives in

@@ -22,7 +22,7 @@ from .ax25 import Address
 _LOGGER = logging.getLogger(__name__)
 
 APP_NAME = "aprs-kiss"
-VERSION = "2.11.8"
+VERSION = "2.11.9"
 # A beta (a pre-release on GitHub, tag vX.Y.Z-beta): betas take the next patch numbers (1.0.1, 1.0.2 …),
 # the next stable release a higher minor one (1.1.0), so updating always goes up.
 BETA = True
@@ -48,6 +48,8 @@ class Config:
     txdelay_ms: int = 0  # 0 = leave the TNC's own
     tnc_init: str = ""  # a serial TNC's commands into KISS, one per line (or ";" between): "KISS ON\nRESTART"
     tnc_exit_kiss: bool = False  # disconnecting takes the serial TNC out of KISS again
+    kiss_server: str = "off"  # network KISS TNC server: off, rx (frames heard to programs), full (only the server)
+    kiss_server_port: int = 8001
     tnc_usb_recover: bool = False  # Raspberry Pi: the TNC gone from USB: reset USB, then restart the Pi
     # Station
     callsign: str = ""
@@ -257,6 +259,14 @@ class Config:
     def aprsis_on(self) -> bool:
         return self.aprsis_enabled and self.licence_confirmed
 
+    def kiss_port_clash(self) -> bool:
+        """The network KISS server on the port of the TNC this computer connects to (Direwolf's 8001, say)."""
+        tnc_port = int(self.direwolf_port if self.connection == "direwolf" else self.port or 0)
+        local = self.connection == "direwolf" or str(self.host).strip().lower() in (
+            "127.0.0.1", "localhost", "::1", "0.0.0.0")  # noqa: S104
+        return self.kiss_server != "off" and self.connection in ("tcp", "direwolf") and local \
+            and tnc_port == int(self.kiss_server_port)
+
     def tnc_init_commands(self) -> tuple[str, ...]:
         """The serial TNC's commands into KISS, as typed: one per line or ";" between them."""
         return tuple(c.strip() for c in (self.tnc_init or "").replace(";", "\n").splitlines() if c.strip())
@@ -275,6 +285,14 @@ class Config:
         self.aprsis_filter = " ".join(str(self.aprsis_filter or "").split())[:512]  # one line, single spaces
         if self.last_heard_box not in ("off", "rf", "all"):
             self.last_heard_box = "off"
+        if self.kiss_server not in ("off", "rx", "full"):
+            self.kiss_server = "off"
+        try:
+            self.kiss_server_port = int(self.kiss_server_port)
+        except (TypeError, ValueError):
+            self.kiss_server_port = 8001
+        if not 1 <= self.kiss_server_port <= 65535:
+            self.kiss_server_port = 8001
         if self.start_mode not in ("last", "tracker", "digi", "igate", "digigate", "bbs"):
             self.start_mode = "last"
         self.backup_folder = str(self.backup_folder or "").strip()
