@@ -853,13 +853,14 @@ class Engine:
                 if self.usb_recovery is None:  # kept over a restart of the engine (Settings saved): what it knows
                     self.usb_recovery = pirecover.UsbRecovery(self, self._folder or data_dir())
                 self._recover_task = asyncio.create_task(self.usb_recovery.run(), name="aprs_kiss_usb_recovery")
-            if self.config.api_enabled and self.config.api_key:
-                self.api = objects_api.ObjectsApi(self, self.config.api_key,
-                                                  "0.0.0.0" if self.config.api_lan else "127.0.0.1",
-                                                  int(self.config.api_port or objects_api.DEFAULT_PORT))
-                await self.api.start()
             if self.config.telemetry_via:
                 self._telemetry_task = asyncio.create_task(self._telemetry_loop(), name="aprs_kiss_telemetry")
+        if self.config.api_enabled and self.config.api_key and self.exclusive_mode in ("", "kiss"):
+            # the network KISS server alone: the API only reads (a display next to the radio shows the server)
+            self.api = objects_api.ObjectsApi(self, self.config.api_key,
+                                              "0.0.0.0" if self.config.api_lan else "127.0.0.1",  # noqa: S104
+                                              int(self.config.api_port or objects_api.DEFAULT_PORT))
+            await self.api.start()
         if self.bbs:
             self._bbs_task = asyncio.create_task(self._bbs_loop(), name="aprs_kiss_bbs")
         if self.gps:

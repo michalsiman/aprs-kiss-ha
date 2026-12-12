@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.25.0] - 2026-12-12
+
+Stable version with the pre-releases 0.24.1 – 0.24.10, core synced with the app's stable 2.12.0: a compressed
+position and messages without numbers, services in groups, NWS weather alerts read whole, the app's network KISS TNC
+server in the core (Home Assistant does not start it), and the API telling the app's mode.
+
 ## [0.24.10] - 2026-12-12
 
 Pre-release: core synced with the app's 2.11.10 beta – the NWS weather alert area lists are read whole (numbers

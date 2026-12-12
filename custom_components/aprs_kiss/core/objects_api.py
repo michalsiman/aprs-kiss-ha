@@ -289,6 +289,8 @@ class ObjectsApi:
         from .engine import TransmitRefused  # noqa: PLC0415
 
         engine = self.engine
+        if engine.kiss_mode and method != "GET":  # only the KISS TNC server runs: reading only
+            raise ApiError(409, "The network KISS TNC server is on: everything else is off")
         if path == PREFIX + "/status":
             if method != "GET":
                 raise ApiError(405, "GET only")
@@ -303,7 +305,10 @@ class ObjectsApi:
                          "tnc_last_frame": _ago(engine.connection.last_frame_at),
                          "aprsis_connected": bool(engine.aprsis and engine.aprsis.verified),
                          "counters": self._counters(),
-                         "emergencies": [_emergency(i) for i in engine.emergencies.all()]}
+                         "emergencies": [_emergency(i) for i in engine.emergencies.all()],
+                         # "aprs", or the exclusive mode: "kiss" (only the network KISS TNC server), "bbs", "tak"
+                         "mode": engine.exclusive_mode or "aprs",
+                         "kiss_server": engine.kiss_server.status() if engine.kiss_server else None}
         if path == PREFIX + "/emergencies/ack":
             if method != "POST":
                 raise ApiError(405, "POST only")
@@ -517,7 +522,7 @@ def openapi() -> dict[str, Any]:
                        "schemas": {"Object": obj_schema, "Station": station_schema}},
         "security": [{"key": []}],
         "paths": {
-            "/status": {"get": {"summary": "Version, callsign, transmitting, TNC and APRS-IS state, counters, stations in Mic-E EMERGENCY", "responses": {"200": {"description": "ok"}}}},
+            "/status": {"get": {"summary": "Version, callsign, transmitting, TNC and APRS-IS state, counters, stations in Mic-E EMERGENCY, the mode (aprs, kiss, bbs, tak) and the network KISS server", "responses": {"200": {"description": "ok"}}}},
             "/emergencies/ack": {"post": {"summary": "Acknowledge the EMERGENCY of one station ({\"call\": …}) or of all (no body)", "responses": {"200": {"description": "ok"}}}},
             "/stations": {"get": {
                 "summary": "The stations heard in the time, each with how it reaches us",
