@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.24.7] - 2026-12-12
+
+Pre-release: core synced with the app's 2.11.7 beta – the core can send a compressed position and messages without
+numbers (both chosen in the app's settings; off by default). Nothing changes in Home Assistant's entities.
+
 ## [0.24.6] - 2026-12-12
 
 Pre-release: core synced with the app's 2.11.6 beta (the app's list of APRS services, now in groups with every

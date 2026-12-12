@@ -447,14 +447,14 @@ class Engine:
         conf = self.config
         return (conf.latitude, conf.longitude) if conf.has_position else None
 
-    def _position_comment(self, comment: str) -> str:
+    def _position_comment(self, comment: str, motion: bool = True) -> str:
         """Course and speed, and the APRS altitude extension (/A=feet), when the GPS knows them and the
-        privacy settings let them out."""
+        privacy settings let them out. motion False: no course and speed (a compressed position has its own)."""
         fix = self.gps_fix()
         if not fix:
             return comment
         conf = self.config
-        moving = course_speed(fix.course, fix.speed_kmh) if conf.send_motion else ""  # "088/036"
+        moving = course_speed(fix.course, fix.speed_kmh) if conf.send_motion and motion else ""  # "088/036"
         if fix.altitude_m is not None and conf.send_altitude:
             comment = f"/A={max(0, round(fix.altitude_m / 0.3048)):06d} {comment}".rstrip()
         return moving + comment
@@ -1363,8 +1363,8 @@ class Engine:
 
     async def _send_own_position(self, lat: float, lon: float, comment: str | None = None,
                                  to_is: bool | None = None, rf: bool = True) -> None:
-        """Our position, as the settings say: plain, or Mic-E (shorter; with a status – EMERGENCY among them –
-        speed, course and altitude packed in). EMERGENCY always goes as Mic-E: that is where it lives.
+        """Our position, as the settings say: plain, compressed (shorter and more exact), or Mic-E (shortest; with
+        a status – EMERGENCY among them – speed, course and altitude packed in). EMERGENCY always goes as Mic-E: that is where it lives.
         `to_is` False: by radio only, whatever the settings say."""
         conf = self.config
         to_is = conf.beacon_is if to_is is None else to_is
@@ -1381,6 +1381,14 @@ class Engine:
                 altitude_m=fix.altitude_m if fix and (conf.send_altitude or sos) else None, comment=text,
                 ambiguity=ambiguity)
             await self.station.send_info(info, dest=dest, rf=rf, to_is=to_is)
+            return
+        if conf.compressed and not ambiguity:  # compressed: no ambiguity of its own, so a less exact one goes plain
+            fix = self.gps_fix()
+            motion = fix is not None and conf.send_motion and fix.course is not None and fix.speed_kmh is not None
+            info = aprs_build.compressed(lat, lon, conf.symbol, self._position_comment(text, motion=False),
+                                         course=fix.course if motion else None,
+                                         speed_kmh=fix.speed_kmh if motion else None)
+            await self.station.send_info(info, rf=rf, to_is=to_is)
             return
         kwargs = {"ambiguity": ambiguity} if ambiguity else {}
         await self.station.send_position(lat, lon, self._position_comment(text), rf=rf, to_is=to_is, **kwargs)
@@ -2211,6 +2219,8 @@ class Engine:
         message number); `path`: by radio over these digipeaters instead of the configured path."""
         self._not_in_bbs_mode()
         if self.is_group(to):  # a message group: nobody acknowledges it (APRS 1.2 ch. 14), so it goes once
+            want_ack = False
+        if not self.config.message_ids:  # Settings › Messaging: no message numbers (old radios, some services)
             want_ack = False
         if queries.is_query(text):  # a query goes once, without a message number, in capitals (APRS 1.2 ch. 15)
             want_ack, text = False, text.strip().upper()

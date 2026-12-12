@@ -22,7 +22,7 @@ from .ax25 import Address
 _LOGGER = logging.getLogger(__name__)
 
 APP_NAME = "aprs-kiss"
-VERSION = "2.11.6"
+VERSION = "2.11.7"
 # A beta (a pre-release on GitHub, tag vX.Y.Z-beta): betas take the next patch numbers (1.0.1, 1.0.2 …),
 # the next stable release a higher minor one (1.1.0), so updating always goes up.
 BETA = True
@@ -138,6 +138,7 @@ class Config:
     date_format: str = ""  # "dmy" 28.11.2026, "dmy_slash" 28/11/2026, "mdy" 11/28/2026, "iso"; "" = as the system
     clock_format: str = ""  # "24" or "12" (2:30 PM); "" = as the system (12 hours in the US)
     mic_e: bool = False  # our position as Mic-E (shorter on air, with a status)
+    compressed: bool = False  # our position compressed (APRS 1.01 ch. 9: shorter, ~1 m exact); Mic-E wins
     mic_e_status: str = "en_route"  # the Mic-E status: off_duty … priority, "emergency" (always sent as Mic-E)
     position_ambiguity: int = 0  # privacy: our position less exact (0 exact; 1 ≈ 200 m, 2 ≈ 2 km, 3 ≈ 20 km, 4 ≈ 110 km)
     send_motion: bool = True  # privacy: speed and course go out with the position
@@ -233,6 +234,7 @@ class Config:
     tx_on_start: bool = False  # Transmit switched on by itself after every start (an unattended digipeater or iGate)
     object_via: str = ""  # how our APRS objects go (as message_via)
     bulletin_via: str = ""  # the same for our bulletins  # the same for APRS Thursday; "" = internet
+    message_ids: bool = True  # False: messages without a number ({MM}): once, nobody acknowledges them
     message_via: str = ""  # how messages go: "radio", "internet", "both"; "" = by the APRS-IS switch (beacon_is)
     sound_chat: bool = True  # … for a new packet chat line
     sound_tak: bool = True  # … for a new TAK GeoChat message

@@ -145,6 +145,34 @@ def position(lat: float, lon: float, symbol: str = "/-", comment: str = "", mess
     return f"{kind}{lat_t}{symbol[0]}{lon_t}{symbol[1]}{clean_text(comment, MAX_COMMENT)}"
 
 
+COMPRESSED_TYPE = chr(33 + 0b0111010)  # the "T" byte: a current fix, from RMC, made by software (APRS 1.01 ch. 9)
+
+
+def compressed(lat: float, lon: float, symbol: str = "/-", comment: str = "", messaging: bool = True,
+               course: float | None = None, speed_kmh: float | None = None) -> str:
+    """Compressed position (APRS 1.01 ch. 9): '=/YYYYXXXX$csT comment', 13 characters for the position, symbol,
+    course and speed (an uncompressed one takes 19 without course and speed) and about 1 m exact instead of
+    about 18 m. Course and speed only when both are known; the altitude goes in the comment (/A=) as usual.
+    A symbol overlay digit goes as a–j (letters stay)."""
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+        raise ValueError("Position out of range")
+    if len(symbol) != 2:
+        raise ValueError("Symbol must be two characters: table and code")
+    table = symbol[0]
+    if table.isdigit():
+        table = chr(ord("a") + int(table))
+    y = _b91(min(round(380926 * (90 - lat)), 91 ** 4 - 1), 4)
+    x = _b91(min(round(190463 * (180 + lon)), 91 ** 4 - 1), 4)
+    if course is not None and speed_kmh is not None:
+        c = round((course % 360) / 4) % 90
+        s = min(88, round(math.log(max(speed_kmh, 0) / 1.852 + 1) / math.log(1.08)))
+        cst = chr(33 + c) + chr(33 + s) + COMPRESSED_TYPE
+    else:
+        cst = "  " + COMPRESSED_TYPE  # c = space: no course and speed
+    kind = "=" if messaging else "!"
+    return f"{kind}{table}{y}{x}{symbol[1]}{cst}{clean_text(comment, MAX_COMMENT)}"
+
+
 def fix_mojibake(text: str) -> str:
     """UTF-8 read as Latin-1 (or cp1252) somewhere on the way ("TURKÄ°YE" for "TURKİYE"): put it right.
     Only when the whole text then reads as UTF-8 and something changed; anything else stays as it was."""
