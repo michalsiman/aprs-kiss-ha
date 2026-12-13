@@ -168,6 +168,18 @@ def stage(folder: Path, source: Path | bytes) -> dict[str, Any]:
     return manifest
 
 
+def stage_reset(folder: Path, version: str) -> dict[str, Any]:
+    """Everything erased at the next start, as if the app were new (Settings › Backup › Erase everything): an empty
+    backup put aside to be restored. Restoring keeps what it replaces in before-restore.zip, and the offline maps."""
+    buf = io.BytesIO()
+    manifest = {"app": "aprs-kiss", "version": version,
+                "created": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+                "platform": platform.system() or "?", "files": 0, "maps": False, "reset": True}
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr(MANIFEST, json.dumps(manifest, ensure_ascii=False, indent=1))
+    return stage(folder, buf.getvalue())
+
+
 def pending(folder: Path) -> bool:
     return (folder / PENDING).is_file()
 

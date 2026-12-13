@@ -22,7 +22,7 @@ from .ax25 import Address
 _LOGGER = logging.getLogger(__name__)
 
 APP_NAME = "aprs-kiss"
-VERSION = "2.12.1"
+VERSION = "2.12.2"
 # A beta (a pre-release on GitHub, tag vX.Y.Z-beta): betas take the next patch numbers (1.0.1, 1.0.2 …),
 # the next stable release a higher minor one (1.1.0), so updating always goes up.
 BETA = True
@@ -179,6 +179,7 @@ class Config:
     map_online: str = "osm"  # the online map: "osm" (OpenStreetMap) or "otm" (OpenTopoMap: contours, hill shading)
     map_offline: bool = False  # the bundled offline map (borders, cities) instead of OpenStreetMap tiles
     gps_source: str = "manual"  # "manual" (latitude/longitude above), "usb" (an NMEA GPS module), "phone", "gpsd"
+    gps_type: str = ""  # the GPS for profiles that use one ("phone", "usb", "gpsd"); gps_source is what is in use
     gps_device: str = ""  # its serial port
     gps_baudrate: int = 0  # 0 = find it automatically
     gpsd_host: str = "localhost"  # gpsd: where it runs (usually this computer)
@@ -353,6 +354,8 @@ class Config:
             self.date_format = ""
         if self.clock_format not in ("", "12", "24"):
             self.clock_format = ""
+        if self.gps_type not in profiles.GPS_TYPES:
+            self.gps_type = self.gps_source if self.gps_source in profiles.GPS_TYPES else ""
         profiles.normalize(self)
         if self.tracker_profile not in ("walk", "bike", "car"):
             self.tracker_profile = "car"

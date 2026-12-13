@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.25.2] - 2026-12-13
+
+Pre-release: core synced with the app's 2.12.2 beta – station profiles with names, shared SSIDs and settings of
+their own (Home Assistant keeps one station and does not use profiles), and erasing everything to start over
+(only in the app). Nothing changes in Home Assistant's entities.
+
 ## [0.25.1] - 2026-12-13
 
 Pre-release: core synced with the app's 2.12.1 beta – trail colours chosen from the callsign and the stations whose
