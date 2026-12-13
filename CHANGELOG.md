@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.25.1] - 2026-12-13
+
+Pre-release: core synced with the app's 2.12.1 beta – trail colours chosen from the callsign and the stations whose
+trail is tracked, and a position from gpsd (both used by the app; nothing changes in Home Assistant's entities).
+
 ## [0.25.0] - 2026-12-12
 
 Stable version with the pre-releases 0.24.1 – 0.24.10, core synced with the app's stable 2.12.0: a compressed

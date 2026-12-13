@@ -1,15 +1,22 @@
-"""A USB GPS module as the source of our position: NMEA 0183 over a serial port.
+"""A GPS as the source of our position: a USB module (NMEA 0183 over a serial port) or gpsd.
 
 Cheap modules (u-blox, VK-172, BU-353…) show up as a serial port and send NMEA sentences,
 usually at 9600 or 4800 Bd. We read RMC (position, speed, course, validity) and GGA (fix
 quality, satellites, altitude). With the speed set to 0 the reader tries the usual speeds
 until it sees sentences with a good checksum.
+
+gpsd (Linux, the Raspberry Pi, macOS through Homebrew) already owns the GPS and shares it over TCP,
+by default on localhost:2947: GpsdReader asks it to WATCH in JSON and reads TPV (position, speed,
+course, altitude, accuracy) and SKY (satellites used) reports.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
+import json
+import socket
 import logging
 import time
 from collections.abc import Awaitable, Callable
@@ -237,3 +244,148 @@ class PushedGps:
         fix.valid, fix.quality, fix.time = True, 1, time.time()
         self.set_state(True)
         self._on_fix(fix)
+
+
+GPSD_PORT = 2947
+GPSD_WATCH = b'?WATCH={"enable":true,"json":true};\n'
+GPSD_TIMEOUT = 5.0  # seconds to connect
+
+
+def parse_gpsd(report: dict, fix: GpsFix, now: float | None = None) -> bool:
+    """Update `fix` from one gpsd JSON report. True when the position changed (a TPV)."""
+    kind = report.get("class")
+    if kind == "SKY":
+        if isinstance(report.get("uSat"), int):
+            fix.satellites = report["uSat"]
+        elif isinstance(report.get("satellites"), list):
+            fix.satellites = sum(1 for sat in report["satellites"] if isinstance(sat, dict) and sat.get("used"))
+        return False
+    if kind != "TPV":
+        return False
+    mode = report.get("mode") or 0  # 0/1 no fix, 2 = 2D, 3 = 3D
+    lat, lon = report.get("lat"), report.get("lon")
+    fix.valid = mode >= 2 and isinstance(lat, (int, float)) and isinstance(lon, (int, float))
+    fix.quality = 1 if fix.valid else 0
+    if not fix.valid:
+        return True
+    fix.latitude, fix.longitude = float(lat), float(lon)
+    alt = report.get("altMSL", report.get("alt"))  # "alt" before gpsd 3.20
+    fix.altitude_m = float(alt) if mode >= 3 and isinstance(alt, (int, float)) else None
+    speed = report.get("speed")  # m/s
+    fix.speed_kmh = round(speed * 3.6, 1) if isinstance(speed, (int, float)) else None
+    track = report.get("track")
+    fix.course = float(track) if isinstance(track, (int, float)) and fix.speed_kmh else None
+    eph = report.get("eph")
+    if not isinstance(eph, (int, float)):
+        epx, epy = report.get("epx"), report.get("epy")
+        eph = max(epx, epy) if isinstance(epx, (int, float)) and isinstance(epy, (int, float)) else None
+    fix.accuracy_m = float(eph) if eph else None
+    fix.time = now or time.time()
+    return True
+
+
+def _why(err: BaseException) -> str:
+    """Why gpsd could not be reached, in words (Python joins IPv6 and IPv4 attempts into one long message)."""
+    text = str(err)
+    if isinstance(err, socket.gaierror):
+        return "unknown host"
+    if isinstance(err, asyncio.TimeoutError):
+        return "no answer"
+    if isinstance(err, ConnectionRefusedError) or f"[Errno {errno.ECONNREFUSED}]" in text:
+        return "connection refused – is gpsd running?"
+    return text or type(err).__name__
+
+
+GpsdOpener = Callable[[str, int], Awaitable[tuple[asyncio.StreamReader, asyncio.StreamWriter]]]
+
+
+async def _open_tcp(host: str, port: int) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+    return await asyncio.wait_for(asyncio.open_connection(host, port), GPSD_TIMEOUT)
+
+
+class GpsdReader:
+    """Reads gpsd over TCP, reconnects when it goes away; the engine treats it like the USB module."""
+
+    speed: int | None = None  # no serial speed here
+
+    def __init__(self, host: str, port: int, on_fix: Callable[[GpsFix], None],
+                 on_state: Callable[[], None] | None = None, opener: GpsdOpener = _open_tcp) -> None:
+        self.host = host or "localhost"
+        self.port = port or GPSD_PORT
+        self.fix = GpsFix()
+        self.connected = False
+        self.connecting = False  # trying to reach gpsd right now
+        self.last_error = ""
+        self._on_fix, self._on_state, self._open = on_fix, on_state, opener
+        self._task: asyncio.Task | None = None
+
+    @property
+    def where(self) -> str:
+        return f"{self.host}:{self.port}"
+
+    async def start(self) -> None:
+        if self._task is None or self._task.done():
+            self._task = asyncio.create_task(self._run(), name="aprs_kiss_gpsd")
+
+    async def stop(self) -> None:
+        if self._task:
+            self._task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._task
+            self._task = None
+        self.connecting = False
+        self._set(False)
+
+    def _set(self, connected: bool, error: str | None = None, connecting: bool = False) -> None:
+        changed = (connected != self.connected or connecting != self.connecting
+                   or (error is not None and error != self.last_error))
+        self.connected, self.connecting = connected, connecting
+        if error is not None:
+            self.last_error = error
+        if changed and self._on_state:
+            self._on_state()
+
+    async def _run(self) -> None:
+        while True:
+            self._set(False, connecting=True)
+            try:
+                reader, writer = await self._open(self.host, self.port)
+            except (OSError, asyncio.TimeoutError) as err:
+                self._set(False, f"gpsd {self.where}: {_why(err)}")
+                await asyncio.sleep(RECONNECT_SECONDS)
+                continue
+            try:
+                writer.write(GPSD_WATCH)
+                await writer.drain()
+                await self._read(reader)
+                self._set(False, f"gpsd {self.where}: closed the connection")
+            except (OSError, ConnectionError) as err:
+                self._set(False, f"gpsd {self.where}: {_why(err)}")
+            finally:
+                writer.close()
+            _LOGGER.info("gpsd lost: %s", self.last_error)
+            await asyncio.sleep(RECONNECT_SECONDS)
+
+    async def _read(self, reader: asyncio.StreamReader) -> None:
+        while True:
+            line = await reader.readline()
+            if not line:
+                return
+            try:
+                report = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(report, dict):
+                continue
+            kind = report.get("class")
+            if kind == "VERSION":
+                _LOGGER.info("gpsd %s on %s", report.get("release"), self.where)
+                self._set(True, "")
+            elif kind == "DEVICES":
+                self._set(True, "" if report.get("devices") else f"gpsd {self.where}: no GPS device")
+            elif kind == "ERROR":
+                self._set(True, f"gpsd: {report.get('message') or 'error'}")
+            elif parse_gpsd(report, self.fix):
+                if not self.connected or self.last_error:
+                    self._set(True, "")
+                self._on_fix(self.fix)

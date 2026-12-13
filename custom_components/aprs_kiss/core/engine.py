@@ -49,7 +49,7 @@ from . import routes
 from .station import _track as station_track
 from . import takgate
 from . import vara as vara_mod
-from .gps import GpsFix, GpsReader, PushedGps
+from .gps import GpsdReader, GpsFix, GpsReader, PushedGps
 from .config import MIN_BEACON_MINUTES, VERSION, VERSION_LABEL, Config, data_dir, load_heard, load_state, save_heard, save_state
 from .connection import KissConnection, TncSettings
 from .parser import parse
@@ -231,7 +231,7 @@ class Engine:
         self._busy: dict[str, Session] = {}
         self.packet_heard: dict[str, dict[str, Any]] = {}  # stations heard on packet (not APRS): MHEARD
         self._log_failed = False  # "all BBS lines are busy" links, each saying so and parting
-        self.gps: GpsReader | PushedGps | None = None
+        self.gps: GpsReader | GpsdReader | PushedGps | None = None
         self.vara: vara_mod.VaraClient | None = None
         # TAK: the stations heard (uid -> event), the GeoChat messages and the position loop
         self.tak_stations: dict[str, dict[str, Any]] = {}
@@ -415,7 +415,7 @@ class Engine:
                 return
         self.aprsis.set_filter(self._is_area())
 
-    # ─── own position: typed in, or from a USB GPS module ────────────────
+    # ─── own position: typed in, or from a GPS (USB module, gpsd, the phone's) ───
 
     def _build_gps(self) -> None:
         old = getattr(self, "gps", None)
@@ -425,6 +425,9 @@ class Engine:
             self.gps = PushedGps(self._on_gps_fix, self._on_update)  # the app pushes the phone's fixes
             if isinstance(old, PushedGps):  # settings saved: where we are is still known (APRS-IS area, beacon)
                 self.gps.fix, self.gps.connected = old.fix, old.connected
+            return
+        if conf.gps_source == "gpsd" and not self.bbs_mode:
+            self.gps = GpsdReader(conf.gpsd_host, int(conf.gpsd_port or 0), self._on_gps_fix, self._on_update)
             return
         if conf.gps_source != "usb" or self.bbs_mode:
             return
@@ -1066,6 +1069,8 @@ class Engine:
                 "speed": self.gps.speed,
                 "accuracy": self.gps.fix.accuracy_m,
                 "phone": isinstance(self.gps, PushedGps),
+                "gpsd": self.gps.where if isinstance(self.gps, GpsdReader) else None,
+                "connecting": getattr(self.gps, "connecting", False),
                 "error": self.gps.last_error,
             } if self.gps else ({"error": self.gps_error} if self.gps_error else None),
             "takgate": {"sent": self.takgate.sent_count, "heard": self.takgate.heard_count,
