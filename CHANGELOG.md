@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.25.3] - 2026-12-14
+
+Pre-release: core synced with the app's 2.12.3 beta (its version number only; the new order of the app's Settings
+does not touch Home Assistant). Nothing changes in Home Assistant's entities.
+
 ## [0.25.2] - 2026-12-13
 
 Pre-release: core synced with the app's 2.12.2 beta – station profiles with names, shared SSIDs and settings of
