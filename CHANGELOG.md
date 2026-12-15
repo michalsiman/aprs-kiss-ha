@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.26.0] - 2026-12-15
+
+Stable version with the pre-releases 0.25.1 – 0.25.3, core synced with the app's stable 2.13.0: station profiles, trail colours and gpsd, routes shown and followed one by one, the Monitor's search with field filters and the unverified (CWOP) stations recognised – all used by the app; Home Assistant keeps one station and nothing changes in its entities.
+
 ## [0.25.3] - 2026-12-14
 
 Pre-release: core synced with the app's 2.12.3 beta (its version number only; the new order of the app's Settings

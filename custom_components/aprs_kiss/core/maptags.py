@@ -1,4 +1,4 @@
-"""What a station's tag on the map says under its callsign, as the user chose (Map › Station tags): speed and
+"""What a station's tag on the map says under its callsign, as the user chose (Settings › Appearance › Station tags): speed and
 direction, altitude, weather, how long ago it was heard; and which way a moving station goes (the arrow at its
 symbol). Only what the station itself sent is shown."""
 

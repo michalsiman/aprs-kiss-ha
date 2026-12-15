@@ -22,10 +22,10 @@ from .ax25 import Address
 _LOGGER = logging.getLogger(__name__)
 
 APP_NAME = "aprs-kiss"
-VERSION = "2.12.3"
+VERSION = "2.13.0"
 # A beta (a pre-release on GitHub, tag vX.Y.Z-beta): betas take the next patch numbers (1.0.1, 1.0.2 …),
 # the next stable release a higher minor one (1.1.0), so updating always goes up.
-BETA = True
+BETA = False
 VERSION_LABEL = f"{VERSION} beta" if BETA else VERSION
 MIN_BEACON_MINUTES = 10
 
@@ -171,6 +171,7 @@ class Config:
     map_max_age_min: int = 120  # the map and the station list show stations heard in the last … minutes (0 = all)
     map_ghost_min: int = 0  # a station not heard for … minutes is drawn faded on the map (0 = never)
     map_objects: bool = True  # APRS objects on the map (the filter's "Show objects"); off hides them all
+    hide_unverified: bool = False  # stations with no passcode (mostly CWOP weather) off the map and the list
     map_filters: str = ""  # before 2.5: the map showed only these kinds ("weather,road"); read once into hidden_types
     # the filter shared by the map and the station list (mapfilter.py): what is hidden; empty = everything shown
     hidden_types: str = ""  # "weather,digi,other"…
@@ -210,7 +211,7 @@ class Config:
     bbs_sentence_ok: bool = False  # the BBS SERVER sentence was typed once: not asked again
     tak_sentence_ok: bool = False  # the same for TAK  # the first start asked which language to use
     run_background: bool = False  # Android: keep running when not on screen (a notification shows it)
-    keep_screen_on: str = "never"  # "never", "tak" (while TAK runs) or "always": the screen does not go dark
+    keep_screen_on: str = "never"  # "never", "tak" (while TAK runs), "power" (while plugged in) or "always": the screen does not go dark
     sound_tx: bool = False  # a short beep whenever the radio transmits
     sound_messages: bool = True  # a sound for a new APRS message
     sound_acked: bool = True  # … when our message is acknowledged

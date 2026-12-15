@@ -1,8 +1,9 @@
 """Routes and tracks from other programs on the map: GPX, KML and KMZ files (a race's course, a friend's walk),
 kept in a folder of their own; and our own way out as GPX, for others to follow.
 
-A file becomes a Route: its lines (tracks and routes, each a list of (lat, lon)) and its named points (GPX
-waypoints, KML placemarks). The Library keeps the files with an index (name, colour, shown or not).
+A file becomes a Route: its lines (tracks and routes, each a list of (lat, lon), with a name) and its named points
+(GPX waypoints, KML placemarks). The Library keeps the files with an index, in the user's order: name, each line's
+colour (the file's colour for its waypoints), and which of its lines and points are shown.
 """
 
 from __future__ import annotations
@@ -36,6 +37,14 @@ class Route:
     name: str
     lines: list[list[tuple[float, float]]] = field(default_factory=list)  # tracks and routes
     points: list[tuple[float, float, str]] = field(default_factory=list)  # waypoints, placemarks
+    line_names: list[str] = field(default_factory=list)  # each line's name in the file ("" when it has none)
+
+    def add_line(self, line: list[tuple[float, float]], name: str = "") -> None:
+        self.lines.append(line)
+        self.line_names.append(name)
+
+    def line_name(self, i: int) -> str:
+        return self.line_names[i] if 0 <= i < len(self.line_names) else ""
 
     def length_m(self) -> float:
         return sum(line_length(line) for line in self.lines)
@@ -85,21 +94,29 @@ def _latlon(lat: str | None, lon: str | None) -> tuple[float, float] | None:
     return (la, lo) if -90 <= la <= 90 and -180 <= lo <= 180 else None
 
 
+def _gpx_line(el) -> list[tuple[float, float]]:
+    pts = [_latlon(p.get("lat"), p.get("lon")) for p in el if _local(p.tag) in ("trkpt", "rtept")]
+    return [p for p in pts if p]
+
+
 def _gpx(root) -> Route:
     route = Route(_text(_children(root, "metadata")[0], "name") if _children(root, "metadata") else "")
     for el in root.iter():
         kind = _local(el.tag)
-        if kind in ("trkseg", "rte"):
-            pts = [_latlon(p.get("lat"), p.get("lon")) for p in el if _local(p.tag) in ("trkpt", "rtept")]
-            line = [p for p in pts if p]
+        if kind == "trk":  # its segments, each a line named after the track (a second one: "name (2)")
+            name = _text(el, "name")
+            route.name = route.name or name
+            segs = [line for seg in _children(el, "trkseg") if len(line := _gpx_line(seg)) >= 2]
+            for n, line in enumerate(segs, 1):
+                route.add_line(line, f"{name} ({n})" if name and len(segs) > 1 and n > 1 else name)
+        elif kind == "rte":
+            line = _gpx_line(el)
             if len(line) >= 2:
-                route.lines.append(line)
+                route.add_line(line, _text(el, "name"))
         elif kind == "wpt":
             p = _latlon(el.get("lat"), el.get("lon"))
             if p:
                 route.points.append((*p, _text(el, "name")))
-        elif kind == "trk" and not route.name:
-            route.name = _text(el, "name")
     return route
 
 
@@ -133,7 +150,7 @@ def _kml(root) -> Route:
             if kind in ("LineString", "LinearRing"):
                 line = _coords(_text(el, "coordinates"))
                 if len(line) >= 2:
-                    route.lines.append(line)
+                    route.add_line(line, name)
             elif kind == "Track":  # gx:Track: <gx:coord>lon lat alt</gx:coord>
                 line = []
                 for c in el:
@@ -143,7 +160,7 @@ def _kml(root) -> Route:
                         if p:
                             line.append(p)
                 if len(line) >= 2:
-                    route.lines.append(line)
+                    route.add_line(line, name)
             elif kind == "Point":
                 pts = _coords(_text(el, "coordinates"))
                 if pts:
@@ -266,11 +283,87 @@ class Library:
                 return None
         return self._cache[rid]
 
+    # ─── colours: each line its own (the user may change it); the waypoints the file's ───
+
+    @staticmethod
+    def line_color(item: dict, n: int) -> str:
+        """Line n's colour: the one chosen for it, else the file's colour for the first line and the next colours
+        of the palette for the others, so the lines of one file can be told apart."""
+        chosen = (item.get("line_colors") or {}).get(str(n))
+        if isinstance(chosen, str) and chosen:
+            return chosen
+        base = item.get("color") or COLORS[0]
+        if base not in COLORS:
+            return base
+        return COLORS[(COLORS.index(base) + n) % len(COLORS)]
+
+    def set_line_color(self, rid: str, n: int, color: str) -> None:
+        item = self.get(rid)
+        if item and isinstance(color, str) and color:
+            item.setdefault("line_colors", {})[str(n)] = color
+            self._save()
+
     def update(self, rid: str, **changes) -> None:
         item = self.get(rid)
         if item:
             item.update({k: v for k, v in changes.items() if k in ("name", "color", "shown")})
+            route = self.route(rid) if changes.get("shown") else None
+            if route and self.visible(item, route) == ([], []):  # shown with every line and point hidden: all of it
+                item["hidden_lines"], item["hidden_points"] = [], []
             self._save()
+
+    # ─── what of a file is shown: the whole file, each line, each point (the waypoints all at once too) ───
+
+    @staticmethod
+    def hidden(item: dict, key: str) -> set[int]:
+        return {i for i in item.get(key, ()) if isinstance(i, int)}
+
+    def visible(self, item: dict, route: Route) -> tuple[list[int], list[int]]:
+        """The lines and points of a file shown on the map (their numbers in the file); none while it is off."""
+        if not item.get("shown"):
+            return [], []
+        lines, points = self.hidden(item, "hidden_lines"), self.hidden(item, "hidden_points")
+        return ([i for i in range(len(route.lines)) if i not in lines],
+                [i for i in range(len(route.points)) if i not in points])
+
+    def state(self, rid: str, part: str = "all") -> bool | None:
+        """Shown (True), hidden (False) or partly (None): the whole file ("all"), its "lines" or its "points"."""
+        item, route = self.get(rid), self.route(rid)
+        if not item or not route:
+            return False
+        lines, points = self.visible(item, route)
+        on = {"all": len(lines) + len(points), "lines": len(lines), "points": len(points)}[part]
+        every = {"all": len(route.lines) + len(route.points), "lines": len(route.lines),
+                 "points": len(route.points)}[part]
+        return False if on == 0 else True if on == every else None
+
+    def show(self, rid: str, on: bool, lines: list[int] | None = None, points: list[int] | None = None) -> None:
+        """Lines and points shown or hidden; with neither given, the whole file (all of it, or none of it)."""
+        item, route = self.get(rid), self.route(rid)
+        if not item or not route:
+            return
+        if lines is None and points is None:
+            lines, points = list(range(len(route.lines))), list(range(len(route.points)))
+        hidden_lines, hidden_points = self.hidden(item, "hidden_lines"), self.hidden(item, "hidden_points")
+        if not item.get("shown"):  # the file was off: what was not hidden is hidden now, as it was not drawn
+            hidden_lines, hidden_points = set(range(len(route.lines))), set(range(len(route.points)))
+        for numbers, hidden in ((lines or [], hidden_lines), (points or [], hidden_points)):
+            if on:
+                hidden.difference_update(numbers)
+            else:
+                hidden.update(numbers)
+        item["hidden_lines"], item["hidden_points"] = sorted(hidden_lines), sorted(hidden_points)
+        item["shown"] = len(hidden_lines) < len(route.lines) or len(hidden_points) < len(route.points)
+        self._save()
+
+    # ─── the order of the files (dragged in Settings): the Routes window lists them so ───
+
+    def reorder(self, old: int, new: int) -> None:
+        """The file at place `old` dragged to place `new` (the others move up or down)."""
+        if old == new or not (0 <= old < len(self.items)) or not (0 <= new < len(self.items)):
+            return
+        self.items.insert(new, self.items.pop(old))
+        self._save()
 
     def remove(self, rid: str) -> None:
         item = self.get(rid)

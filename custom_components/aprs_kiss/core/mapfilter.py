@@ -22,6 +22,15 @@ TAK users have no type: only their source hides them.
 APRS objects (places under names of their own: repeaters, events, meeting points…, ours too) can be hidden
 altogether (objects=False), whatever their type.
 
+Unverified stations (is_unverified: logged in to APRS-IS without a passcode, so no radio licence behind them) can
+be hidden too (Config.hide_unverified, off by default). APRS-IS marks such a login in the path (q constructs,
+aprs-is.net): "CW0000>APRS,TCPXX*,qAX,CWOP-4:…" – TCPXX and qAX both say "unverified". APRS-IS servers do not pass
+packets from unverified logins on (aprs-is.net, Server Design); the CWOP servers do, so nearly all of them are the
+weather stations of the Citizen Weather Observer Program (CWOP), not radio amateurs'. The server alone (CWOP-n)
+does not tell: hams send their own weather stations to the CWOP servers too, with a passcode
+("TCPIP*,qAC,CWOP-2"), and they stay. Nor does the callsign (CW…, DW…, EW…, FW…, GW… and digits): the path is
+what tells. A station heard by the radio is never one: the radio path is what is kept, and somebody transmitted it.
+
 All shown by default: Config.hidden_sources and Config.hidden_types list what is hidden. (Before, the map had
 "show only these kinds", Config.map_filters: from_kinds turns such a saved choice into hidden types.)
 
@@ -126,6 +135,20 @@ def is_digi(entry: dict[str, Any]) -> bool:
     return (entry.get("symbol") or "") in DIGI_CODES
 
 
+def is_unverified_path(path: list[str] | tuple[str, ...] | None) -> bool:
+    """An APRS-IS path from an unverified login (TCPXX, or the q construct qAX): nearly always a CWOP station."""
+    hops = {str(h).rstrip("*").upper() for h in path or ()}
+    return "TCPXX" in hops or "QAX" in hops
+
+
+def is_unverified(entry: dict[str, Any]) -> bool:
+    """An unverified station (no passcode: mostly CWOP weather, not a radio amateur's): only from the internet, and
+    its path says unverified."""
+    if "tak" in entry or entry.get("last_rf"):
+        return False
+    return is_unverified_path(entry.get("path"))
+
+
 def type_of(entry: dict[str, Any], now: float) -> str | None:
     """The station's one type (TYPES); None for a TAK user (no type: only its source hides it)."""
     if "tak" in entry:
@@ -155,9 +178,13 @@ def sources_of(entry: dict[str, Any]) -> set[str]:
     return found or {"rf"}
 
 
-def shown(entry: dict[str, Any], hidden_types: set[str], now: float, objects: bool = True) -> bool:
-    """Not hidden by its type (nor as an object, when objects are hidden)."""
+def shown(entry: dict[str, Any], hidden_types: set[str], now: float, objects: bool = True,
+          unverified: bool = True) -> bool:
+    """Not hidden by its type (nor as an object, when objects are hidden; nor as an unverified station, when
+    unverified=False)."""
     if not objects and entry.get("object_of"):
+        return False
+    if not unverified and is_unverified(entry):
         return False
     kind = type_of(entry, now)
     return kind is None or kind not in hidden_types
