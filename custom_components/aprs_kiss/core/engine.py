@@ -46,7 +46,7 @@ from .bbs import BbsConfigError, BbsServer
 from . import digipeater, diskguard, netrom, packetlog, pirecover, tak, uvcore, yapp
 from .tracker import Tracker, course_speed, distance_m
 from . import routes
-from .station import _track as station_track
+from .station import MY_TRACK_POINTS, _track as station_track
 from . import takgate
 from . import vara as vara_mod
 from .gps import GpsdReader, GpsFix, GpsReader, PushedGps
@@ -307,6 +307,7 @@ class Engine:
             TncSettings(kind=conf.connection, host=conf.host,
                         port=int(conf.direwolf_port if conf.connection == "direwolf" else conf.port), device=conf.device,
                         baudrate=int(conf.baudrate), txdelay_ms=conf.txdelay_ms or None,
+                        persistence=conf.kiss_persistence or None, slottime_ms=conf.kiss_slottime_ms or None,
                         init_commands=conf.tnc_init_commands() if conf.connection in ("serial", "usb") else (),
                         exit_kiss=conf.tnc_exit_kiss and conf.connection in ("serial", "usb")),
             self._on_frame,
@@ -443,7 +444,7 @@ class Engine:
         # Announce it only when something visible changes (about 1 m, the satellites, the fix).
         shown = (fix.usable(), round(fix.latitude or 0, 5), round(fix.longitude or 0, 5), fix.satellites)
         if fix.usable():
-            station_track(self.my_track, time.time(), fix.latitude, fix.longitude)
+            station_track(self.my_track, time.time(), fix.latitude, fix.longitude, MY_TRACK_POINTS)
             self.way_recorder.add(time.time(), fix.latitude, fix.longitude)
         if shown != self._gps_shown:
             self._gps_shown = shown
@@ -729,9 +730,15 @@ class Engine:
                 return
         sess.handle(frame)
 
+    def link_t2(self) -> float | None:
+        """Connected mode: seconds to wait after the peer's frame before answering (None = by the frame's length)."""
+        ms = int(self.config.ax25_t2_ms or 0)
+        return ms / 1000 if ms > 0 else None
+
     def _busy_session(self, remote: Address, path: list[Address]) -> None:
         """Every BBS line is taken: connect, say so, and part (the caller learns why, a DM would not tell)."""
         sess = Session(self.bbs_call, remote, path, self.send_frame, lambda _t: None, lambda _s, _r: None)
+        sess.t2 = self.link_t2()
 
         def on_state(state: str, _reason: str) -> None:
             if state == CONNECTED:
@@ -763,6 +770,7 @@ class Engine:
             self._emit("bbs")
 
         sess = Session(self.bbs_call, remote, path, self.send_frame, on_text, on_state)
+        sess.t2 = self.link_t2()
         self.bbs_sessions[key] = sess
         return sess
 
@@ -1045,12 +1053,21 @@ class Engine:
         self.station.tx_enabled = bool(enabled) and self.config.configured
         self._on_update()
 
+    def my_way(self, seconds: float = 24 * 3600) -> list:
+        """Where we went in the last `seconds`, for a GPX file: every point recorded in my_way.csv (one per
+        15 m), not the map's trail, which is thinned to its shape; that only when nothing was recorded."""
+        way = self.way_recorder.read(time.time() - seconds)
+        if len(way) >= 2:
+            return [list(p) for p in way]
+        return [list(p) for p in self.my_track.get("track") or ()]
+
     def status(self) -> dict[str, Any]:
         return {
             "callsign": str(self.me) if self.config.configured else "",
             "tnc_connected": self.connection.connected,
             "tnc_off": not self.config.tnc_enabled,
             "tnc_error": self.connection.last_error,
+            "tnc_retry_in": getattr(self.connection, "retry_in", lambda: None)(),  # seconds to the next attempt, None while trying or up
             "tx_enabled": self.station.tx_enabled,
             "aprsis": {
                 "connected": self.aprsis.connected,
@@ -1245,14 +1262,31 @@ class Engine:
 
     # ─── APRS-IS ──────────────────────────────────────────────────────────
 
+    _refused_logged: tuple[str, float] | None = None  # the last refusal logged, and when
+    _is_sent = 0  # our own lines handed to APRS-IS: the log says where a beacon went
+
     async def _send_own_to_is(self, info: str, dest: str | None = None) -> bool:
         if not self.aprsis or not self.aprsis.verified:
             return False
         line = f"{self.me}>{dest or aprs_build.TOCALL},TCPIP*:{info}"
         sent = await self.aprsis.send(line)
         if sent:
+            self._is_sent += 1
             self._monitor(f"[IS] {line}", outgoing=True)
         return sent
+
+    def is_state(self) -> str:
+        """APRS-IS for our position, in words for the log: why a beacon could (not) go out there."""
+        if not self.config.beacon_is:
+            return "APRS-IS beaconing off"
+        a = self.aprsis
+        if not a:
+            return "APRS-IS off"
+        if not a.connected:
+            return f"APRS-IS not connected (last error: {a.last_error or 'none'})"
+        quiet = time.monotonic() - a.last_heard if getattr(a, "last_heard", None) else None
+        heard = f", server last heard {quiet:.0f} s ago" if quiet is not None else ""
+        return f"APRS-IS connected{', login verified' if a.verified else ', login NOT verified'}{heard}"
 
     def _on_is_state(self, connected: bool) -> None:
         self._on_update()
@@ -1309,24 +1343,45 @@ class Engine:
             if not self.config.tracker_on:  # the tracker sends on its own while it runs
                 await self.beacon()
 
-    async def beacon(self) -> bool:
-        """Our position: by radio while transmitting is on; over the internet only when chosen."""
+    async def beacon(self, why: str = "fixed beacon") -> bool:
+        """Our position: by radio while transmitting is on; over the internet only when chosen.
+        Each one, sent or not, is in the log (INFO): where it went, or why it could not."""
         if self.exclusive_mode:
+            _LOGGER.info("Position not sent (%s): %s mode", why, self.exclusive_mode)
             return False
         position = self.my_position()
         if not position:
-            _LOGGER.debug("Beacon not sent: no position set")
+            _LOGGER.info("Position not sent (%s): no GPS fix and no position typed in Settings", why)
             return False
+        fix = self.gps_fix()
+        source = (f"GPS fix ±{fix.accuracy_m:.0f} m, {time.time() - fix.time:.0f} s old" if fix and fix.accuracy_m
+                  else f"GPS fix, {time.time() - fix.time:.0f} s old" if fix else "the position typed in Settings")
+        is_before, radio = self._is_sent, self.station.tx_enabled
+        self.station.rf_missed = ""
         try:
             await self._send_own_position(*position)
         except (TransmitRefused, ConnectionError) as err:
-            _LOGGER.debug("Beacon not sent: %s", err)
+            # the tracker tries again every few seconds: the same refusal once a minute in the log
+            text = f"{err}; transmitting {'on' if radio else 'off'}; {self.is_state()}"
+            last = self._refused_logged
+            if not last or last[0] != str(err) or time.monotonic() - last[1] >= 60:
+                _LOGGER.info("Position not sent (%s): %s", why, text)
+                self._refused_logged = (str(err), time.monotonic())
             return False
+        self._refused_logged = None
+        missed = self.station.rf_missed  # transmitting on, but the radio not there: APRS-IS only
+        ways = [w for w, done in (("by radio", radio and not missed), ("over APRS-IS", self._is_sent > is_before))
+                if done]
+        _LOGGER.info("Position sent (%s) %s%s: %s; %s", why, " and ".join(ways) or "nowhere",
+                     f", not by radio ({missed})" if radio and missed else "", source, self.is_state())
         return True
 
     # ─── tracker: the GPS position sent by itself, at a fixed rate or "smart" ─────
 
     TRACKER_TICK = 2.0
+    GOOD_FIX_METERS = 50.0  # the first beacon after the start waits for a fix this exact (a phone's estimate)…
+    GOOD_FIX_WAIT = 30.0  # …but no longer than this, then the best there is goes out
+    _tracker_wait_since: float | None = None  # since when the first beacon waits for a good fix
 
     def _tracker_settings(self) -> None:
         c, t = self.config, self.tracker
@@ -1337,28 +1392,62 @@ class Engine:
         """Start (the first position goes out at once) or stop the tracker."""
         self.config.tracker_on = bool(on)
         self.tracker.last_time = None
+        self._tracker_wait_since = None
         wake = getattr(self, "_tracker_wake", None)
         if wake is not None:
             wake.set()
         self._emit("tracker")
         self._on_update()
 
+    def can_send_position(self) -> bool:
+        """Our position can go out: by radio, or over APRS-IS when beaconing there is chosen."""
+        return not self.exclusive_mode and self._can_send_position()
+
     def _can_send_position(self) -> bool:
         return self.station.tx_enabled or bool(self.config.beacon_is and self.aprsis and self.aprsis.connected)
+
+    _tracker_waiting: str | None = None  # what the tracker waits for, as last logged
+
+    def _tracker_wait(self, reason: str | None) -> None:
+        """The log (INFO) says when the tracker starts waiting for something, and when it stops: once per change,
+        not every tick."""
+        if reason != self._tracker_waiting:
+            if reason:
+                _LOGGER.info("Tracker waiting: %s", reason)
+            elif self._tracker_waiting:
+                _LOGGER.info("Tracker ready (no longer waiting: %s)", self._tracker_waiting)
+            self._tracker_waiting = reason
 
     async def tracker_tick(self, now: float | None = None) -> str | None:
         """One look: send our position when it is time; why it was sent, or None."""
         if not self.config.tracker_on or self.exclusive_mode:
+            self._tracker_wait(None if not self.config.tracker_on else f"{self.exclusive_mode} mode")
             return None
         fix = self.gps_fix()
         if not fix or not self._can_send_position():
+            self._tracker_wait_since = None  # the wait for a good fix starts once it could go out
+            if not fix:
+                last = self.gps.fix if self.gps else None
+                age = f" (last fix {time.time() - last.time:.0f} s old)" if last and last.time else " (none yet)"
+                self._tracker_wait(f"a GPS fix{age}")
+            else:
+                self._tracker_wait(f"a way to send: transmitting off; {self.is_state()}")
             return None  # waits for the GPS, or for transmitting to be switched on
+        self._tracker_wait(None)
         self._tracker_settings()
         now = time.time() if now is None else now
+        if self.tracker.last_time is None and fix.accuracy_m and fix.accuracy_m > self.GOOD_FIX_METERS:
+            # the first beacon: a phone may still have a rough (Wi-Fi) fix while its GPS starts – iOS saving,
+            # or transmitting just switched on. A moment's wait for a better one, but not for ever.
+            if self._tracker_wait_since is None:
+                self._tracker_wait_since = now
+            if now - self._tracker_wait_since < self.GOOD_FIX_WAIT:
+                return None
         position = (fix.latitude, fix.longitude)
         why = self.tracker.why(now, fix.speed_kmh, fix.course, position)
-        if why and await self.beacon():
+        if why and await self.beacon(f"tracker: {why}"):
             self.tracker.sent(now, fix.course, position)
+            self._tracker_wait_since = None
             self._emit("tracker")
             return why
         return None
@@ -1857,7 +1946,7 @@ class Engine:
                           via: str = "both", minutes: int = objects_mod.DEFAULT_MINUTES,
                           replaces: str | None = None, start: float | None = None,
                           until: float | None = None, enabled: bool = True,
-                          wx_file: str | None = None) -> dict[str, Any]:
+                          wx_file: str | None = None, area: dict[str, Any] | None = None) -> dict[str, Any]:
         """Our object (new, changed or moved): sent now – or from `start` – then repeated until it is deleted,
         switched off or `until` comes. Not sent (transmitting off and no internet): nothing changes and the error
         goes up."""
@@ -1868,7 +1957,7 @@ class Engine:
         now = time.time()
         entry = self.objects.put(name, lat, lon, symbol, comment, mhz=mhz, tone=tone, offset_khz=offset_khz,
                                  via=via, minutes=minutes, now=now, replaces=replaces, start=start, until=until,
-                                 off=not enabled, wx_file=wx_file)
+                                 off=not enabled, wx_file=wx_file, area=area)
         if entry["next"] is None or entry["next"] > now:  # it starts later (or is kept off): nothing on the air now
             if replaces and replaces.strip() != entry["name"]:
                 await self.object_tick(now)
@@ -2500,6 +2589,7 @@ class Engine:
 
         sess = Session(self.me, remote, path, self.send_frame, on_text, on_state)
         sess.on_data = on_data
+        sess.t2 = self.link_t2()
         self.sessions[key] = sess
         return sess
 

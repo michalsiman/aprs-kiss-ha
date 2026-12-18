@@ -7,6 +7,8 @@ a meeting point – that others see on their maps as "object of OUR-CALL".
 Nobody confirms an object, so it is repeated: soon after it is made or changed, then at a steady rate. A killed
 one is sent a few times more so that the stations which missed the first copy drop it too. A switched-off one
 goes out as killed the same way, but stays in our list with all it says, to be switched on again.
+An area object (APRS12c ch. 11, aprs_kiss_core.area) has the symbol '\\l' and its shape right after it:
+  ;NAME_____*DDHHMMzDDMM.mmN\\DDDMM.mmEl710/310Comment
 An object may have dates: it goes out only from `start` and is switched off by itself at `until` (both optional).
 """
 
@@ -18,6 +20,7 @@ import unicodedata
 from typing import Any
 
 from . import aprs
+from . import area as area_mod
 
 NAME_MAX = 9
 COMMENT_MAX = aprs.MAX_COMMENT  # the frequency, tone and offset count in it
@@ -74,10 +77,22 @@ def frequency_text(mhz: float | None, tone: float | None = None, offset_khz: flo
 
 
 def comment_text(entry: dict[str, Any]) -> str:
-    """What follows the symbol: the frequency spec (if any), then the comment, at most 43 characters."""
+    """What follows the symbol: the frequency spec (if any), then the comment, at most 43 characters (an area's
+    36, after its 7-byte extension; a line's corridor counts in them)."""
     freq = frequency_text(entry.get("mhz"), entry.get("tone"), entry.get("offset_khz"))
-    text = aprs.clean_text(plain(entry.get("comment") or ""), COMMENT_MAX)
-    return aprs.clean_text(f"{freq} {text}" if freq and text else freq or text, COMMENT_MAX)
+    room = comment_room(entry)
+    text = aprs.clean_text(plain(entry.get("comment") or ""), room)
+    return aprs.clean_text(f"{freq} {text}" if freq and text else freq or text, room)
+
+
+def area_of(entry: dict[str, Any]) -> area_mod.Area | None:
+    return area_mod.Area.from_dict(entry.get("area"))
+
+
+def comment_room(entry: dict[str, Any]) -> int:
+    """How long the comment may be: 43, or what an area's extension leaves of 43 (36, less a corridor)."""
+    a = area_of(entry)
+    return COMMENT_MAX if a is None else COMMENT_MAX - len(a.ext())
 
 
 def info(name: str, lat: float, lon: float, symbol: str = "/r", comment: str = "", alive: bool = True,
@@ -101,6 +116,11 @@ def entry_info(entry: dict[str, Any], now: float | None = None, wx: str | None =
         pos = aprs.position(entry["lat"], entry["lon"], WX_SYMBOL, "", messaging=False)[1:]
         stamp = time.strftime("%d%H%Mz", time.gmtime(time.time() if now is None else now))
         return f";{clean_name(entry['name']).ljust(NAME_MAX)}{'*' if alive else '_'}{stamp}{pos}{text}"
+    a = area_of(entry)
+    if a is not None:  # the symbol '\l', the shape right after it (the comment's room already made for it)
+        pos = aprs.position(entry["lat"], entry["lon"], area_mod.SYMBOL, "", messaging=False)[1:]
+        stamp = time.strftime("%d%H%Mz", time.gmtime(time.time() if now is None else now))
+        return f";{clean_name(entry['name']).ljust(NAME_MAX)}{'*' if alive else '_'}{stamp}{pos}{a.ext()}{text}"
     return info(entry["name"], entry["lat"], entry["lon"], entry["symbol"], text, alive=alive, now=now)
 
 
@@ -131,10 +151,11 @@ class Objects:
             mhz: float | None = None, tone: float | None = None, offset_khz: float | None = None,
             via: str = "both", minutes: int = DEFAULT_MINUTES, now: float | None = None,
             replaces: str | None = None, start: float | None = None, until: float | None = None,
-            off: bool = False, wx_file: str | None = None) -> dict[str, Any]:
+            off: bool = False, wx_file: str | None = None, area: dict[str, Any] | None = None) -> dict[str, Any]:
         """A new object, or one of ours changed (the same name, or `replaces` when it was renamed: the old name is
         killed then). `start`/`until` (epoch seconds, optional): when it goes on and off the air. `wx_file`: a
         weather object, its weather read from that WXNOW.TXT each time it goes out (the symbol is then '/_').
+        `area`: an area object (aprs_kiss_core.area.Area.as_dict()), the symbol then '\\l'.
         Checked here: a wrong value raises ValueError before anything is sent."""
         now = time.time() if now is None else now
         name = clean_name(name)
@@ -150,6 +171,12 @@ class Objects:
         wx_file = (wx_file or "").strip() or None
         if wx_file:
             symbol = WX_SYMBOL
+        shape = None
+        if area is not None:
+            shape = area_mod.Area.from_dict(area)
+            if shape is None or wx_file:
+                raise ValueError("Not an area")
+            symbol = area_mod.SYMBOL
         if until and until <= now:
             raise ValueError("The end date has passed")
         if start and until and until <= start:
@@ -158,14 +185,17 @@ class Objects:
         replacing = self.get(replaces) if replaces and replaces.strip() != name else None
         if old is None and replacing is None and len(self.live()) >= MAX_OBJECTS:
             raise ValueError(f"At most {MAX_OBJECTS} objects")
+        room = COMMENT_MAX if shape is None else COMMENT_MAX - len(shape.ext())
         entry = {"name": name, "lat": round(lat, 6), "lon": round(lon, 6), "symbol": symbol,
-                 "comment": aprs.clean_text(plain(comment or ""), COMMENT_MAX), "mhz": mhz or None, "tone": tone or None,
+                 "comment": aprs.clean_text(plain(comment or ""), room), "mhz": mhz or None, "tone": tone or None,
                  "offset_khz": offset_khz or None, "via": via, "minutes": minutes,
                  "created": old["created"] if old else now, "sent": 0, "next": max(now, start or 0),
                  "last_sent": None, "step": 0, "start": start or None, "until": until or None,
                  "on_air": bool(old and old.get("on_air"))}
         if wx_file:
             entry["wx_file"] = wx_file
+        if shape is not None:
+            entry["area"] = shape.as_dict()
         if off:  # kept switched off: off the maps if it was out, else quiet
             entry.update(off=True, next=now if entry["on_air"] else None)
         elif entry["next"] > now and entry["on_air"]:  # out already, now to start later: off the maps till then

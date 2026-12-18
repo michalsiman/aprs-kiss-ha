@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.27.0] - 2026-12-19
+
+Core synced with the app's stable 2.14.0: area objects (circles, boxes, lines…) read and drawn, symbol overlays, sturdier serial TNC links, a connected session that no longer answers into a peer's burst of frames, and the TNC's persistence and slot time – used by the app; Home Assistant's entities do not change.
+
 ## [0.26.0] - 2026-12-15
 
 Stable version with the pre-releases 0.25.1 – 0.25.3, core synced with the app's stable 2.13.0: station profiles, trail colours and gpsd, routes shown and followed one by one, the Monitor's search with field filters and the unverified (CWOP) stations recognised – all used by the app; Home Assistant keeps one station and nothing changes in its entities.

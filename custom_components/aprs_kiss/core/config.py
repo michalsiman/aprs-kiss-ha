@@ -22,7 +22,7 @@ from .ax25 import Address
 _LOGGER = logging.getLogger(__name__)
 
 APP_NAME = "aprs-kiss"
-VERSION = "2.13.0"
+VERSION = "2.14.0"
 # A beta (a pre-release on GitHub, tag vX.Y.Z-beta): betas take the next patch numbers (1.0.1, 1.0.2 …),
 # the next stable release a higher minor one (1.1.0), so updating always goes up.
 BETA = False
@@ -46,6 +46,9 @@ class Config:
     device: str = ""
     baudrate: int = 9600
     txdelay_ms: int = 0  # 0 = leave the TNC's own
+    kiss_persistence: int = 0  # KISS p-persistence 1–255 sent to the TNC; 0 = leave the TNC's own
+    kiss_slottime_ms: int = 0  # KISS slot time sent to the TNC (10–2550 ms); 0 = leave the TNC's own
+    ax25_t2_ms: int = 0  # connected mode: wait this long after the peer's frame before answering; 0 = automatic
     tnc_init: str = ""  # a serial TNC's commands into KISS, one per line (or ";" between): "KISS ON\nRESTART"
     tnc_exit_kiss: bool = False  # disconnecting takes the serial TNC out of KISS again
     kiss_server: str = "off"  # network KISS TNC server: off, rx (frames heard to programs), full (only the server)
@@ -68,6 +71,8 @@ class Config:
     tracker_minutes: int = 2
     tracker_profile: str = "car"  # smart: walk, bike or car
     tracker_still_minutes: int = 60  # smart: standing still, once in this many minutes
+    tracker_accurate: bool = False  # iOS: full GPS all the time the tracker runs; off, Wi-Fi-class fixes while
+    # standing or between beacons (the GPS was over a third of the app's battery use)
     offer_tracker: bool = True  # phone: you seem to be driving with the tracker off - offer to switch it on
     offer_tracker_skip_day: str = ""  # …but not on this day ("2026-11-27"): "Not today" was tapped
     offer_tracker_off: bool = True  # the tracker on and standing for 1.5 hours: offer to switch it off
@@ -290,6 +295,12 @@ class Config:
         self.aprsis_filter = " ".join(str(self.aprsis_filter or "").split())[:512]  # one line, single spaces
         if self.last_heard_box not in ("off", "rf", "all"):
             self.last_heard_box = "off"
+        for name, top in (("txdelay_ms", 2550), ("kiss_persistence", 255), ("kiss_slottime_ms", 2550),
+                          ("ax25_t2_ms", 10000)):
+            try:
+                setattr(self, name, max(0, min(top, int(getattr(self, name) or 0))))
+            except (TypeError, ValueError):
+                setattr(self, name, 0)
         if self.kiss_server not in ("off", "rx", "full"):
             self.kiss_server = "off"
         try:

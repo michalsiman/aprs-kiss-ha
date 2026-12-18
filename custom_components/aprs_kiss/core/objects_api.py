@@ -33,7 +33,7 @@ import time
 import urllib.parse
 from typing import TYPE_CHECKING, Any
 
-from . import netanalysis, packetlog
+from . import area, netanalysis, packetlog
 from . import objects as obj
 from .ax25 import Address
 
@@ -53,7 +53,7 @@ SEND_LIMIT = (10, 600.0)  # messages sent through the API: so many in so many se
 MAX_HOPS = 8  # digipeaters in an AX.25 path
 
 FIELDS = {"lat", "lon", "symbol", "comment", "frequency_mhz", "tone_hz", "offset_khz", "via", "every_minutes",
-          "start", "until", "enabled", "name"}
+          "start", "until", "enabled", "name", "area"}
 
 
 class ApiError(Exception):
@@ -112,7 +112,7 @@ def to_json(entry: dict[str, Any]) -> dict[str, Any]:
             "every_minutes": entry.get("minutes", obj.DEFAULT_MINUTES), "start": _iso(entry.get("start")),
             "until": _iso(entry.get("until")), "enabled": not entry.get("off"), "state": state_of(entry),
             "sent": entry.get("sent", 0), "last_sent": _iso(entry.get("last_sent")),
-            "packet": obj.entry_info(entry)}
+            "area": entry.get("area"), "packet": obj.entry_info(entry)}
 
 
 def _number(body: dict, key: str, default: Any = None) -> Any:
@@ -137,7 +137,8 @@ def from_json(body: dict[str, Any], old: dict[str, Any] | None = None) -> dict[s
         "lat": old["lat"], "lon": old["lon"], "symbol": old["symbol"], "comment": old.get("comment") or "",
         "frequency_mhz": old.get("mhz"), "tone_hz": old.get("tone"), "offset_khz": old.get("offset_khz"),
         "via": old.get("via", "both"), "every_minutes": old.get("minutes", obj.DEFAULT_MINUTES),
-        "start": old.get("start"), "until": old.get("until"), "enabled": not old.get("off")}
+        "start": old.get("start"), "until": old.get("until"), "enabled": not old.get("off"),
+        "area": old.get("area")}
     merged = {**base, **body}
     if merged.get("lat") is None or merged.get("lon") is None:
         raise ApiError(400, "lat and lon are needed")
@@ -151,7 +152,11 @@ def from_json(body: dict[str, Any], old: dict[str, Any] | None = None) -> dict[s
         if key in merged and merged[key] is not None and not isinstance(merged[key], str):
             raise ApiError(400, f"{key}: a text")
     minutes = _number(merged, "every_minutes", obj.DEFAULT_MINUTES)
-    return {"lat": float(_number(merged, "lat")), "lon": float(_number(merged, "lon")),
+    shape = merged.get("area")
+    if shape is not None and area.Area.from_dict(shape) is None:
+        raise ApiError(400, "area: {type 0-9, color 0-15, yy 0-99, xx 0-99, corridor (miles) or null}")
+    return {"area": shape,
+            "lat": float(_number(merged, "lat")), "lon": float(_number(merged, "lon")),
             "symbol": merged.get("symbol") or "/r", "comment": merged.get("comment") or "",
             "mhz": _number(merged, "frequency_mhz"), "tone": _number(merged, "tone_hz"),
             "offset_khz": _number(merged, "offset_khz"), "via": via,
@@ -358,7 +363,7 @@ class ObjectsApi:
                     new_name, args["lat"], args["lon"], args["symbol"], args["comment"], mhz=args["mhz"],
                     tone=args["tone"], offset_khz=args["offset_khz"], via=args["via"], minutes=args["minutes"],
                     replaces=name if new_name != name and old else None, start=args["start"], until=args["until"],
-                    enabled=args["enabled"])
+                    enabled=args["enabled"], area=args["area"])
                 return (200 if old else 201), to_json(entry)
             raise ApiError(405, "GET, PUT, PATCH or DELETE")
         except ValueError as err:
@@ -490,6 +495,14 @@ def openapi() -> dict[str, Any]:
             "start": {"type": ["string", "null"], "description": "ISO 8601: a date (from its start) or a time"},
             "until": {"type": ["string", "null"], "description": "ISO 8601: a date (to its end) or a time"},
             "enabled": {"type": "boolean", "default": True},
+            "area": {"type": ["object", "null"], "default": None,
+                     "description": "an area object (APRS12c ch. 11), sent with the symbol \\l and Tyy/Cxx",
+                     "properties": {"type": {"type": "integer", "minimum": 0, "maximum": 9},
+                                    "color": {"type": "integer", "minimum": 0, "maximum": 15},
+                                    "yy": {"type": "integer", "minimum": 0, "maximum": 99},
+                                    "xx": {"type": "integer", "minimum": 0, "maximum": 99},
+                                    "corridor": {"type": ["integer", "null"],
+                                                 "description": "a line's corridor, miles either side"}}},
             "state": {"type": "string", "enum": ["on", "waiting", "off", "ended"], "readOnly": True},
             "sent": {"type": "integer", "readOnly": True},
             "last_sent": {"type": ["string", "null"], "readOnly": True},

@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import time
 from collections.abc import Callable
 
 from .ax25 import info_text
@@ -129,6 +130,7 @@ class AprsIsClient:
         self.verified = False
         self.server_name: str | None = None
         self.last_error: str | None = None
+        self.last_heard: float | None = None  # monotonic: the last line from the server, keepalives included
         self.lines_in = 0
         self.lines_out = 0
 
@@ -169,6 +171,8 @@ class AprsIsClient:
                 reader, writer = await asyncio.wait_for(asyncio.open_connection(self.host, self.port), 15)
             except (OSError, asyncio.TimeoutError) as err:
                 self.last_error = str(err) or type(err).__name__
+                _LOGGER.info("APRS-IS: cannot connect to %s:%s (%s), next try in %.0f s", self.host, self.port,
+                             self.last_error, delay)
                 await self._sleep(delay)
                 delay = min(delay * 2, RECONNECT_MAX)
                 continue
@@ -180,15 +184,20 @@ class AprsIsClient:
                 writer.write((login + "\r\n").encode())
                 await writer.drain()
                 self._set(True)
+                self.last_heard = time.monotonic()
+                _LOGGER.info("APRS-IS: connected to %s:%s, logging in", self.host, self.port)
                 delay = RECONNECT_MIN
                 while not self._stop.is_set():
                     raw = await asyncio.wait_for(reader.readline(), KEEPALIVE * 2)
                     if not raw:
                         raise ConnectionResetError("server closed the connection")
+                    self.last_heard = time.monotonic()
                     line, garbled = decode_line(raw.rstrip(b"\r\n"))
                     if line.startswith("#"):
                         if "logresp" in line:
                             self.verified = " verified" in line and "unverified" not in line
+                            _LOGGER.info("APRS-IS: login %s", "verified" if self.verified
+                                         else "NOT verified – receive only, nothing of ours goes out")
                             parts = line.split("server")
                             self.server_name = parts[-1].strip() if len(parts) > 1 else None
                             self._on_state(True)

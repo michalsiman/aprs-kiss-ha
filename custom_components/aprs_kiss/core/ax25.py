@@ -21,6 +21,7 @@ TFESC = 0xDD
 CMD_DATA = 0x00
 CMD_TXDELAY = 0x01
 CMD_PERSISTENCE = 0x02
+CMD_SLOTTIME = 0x03  # in 10 ms
 CMD_HARDWARE = 0x06  # SetHardware: the TNC's own commands (github.com/islandmagic/kiss-tnc-hw-cmd)
 HW_SET_FREQUENCY = 0xEA  # + uint32 Hz, MSB first: VR-N76, UV-PRO, GA-5WB with firmware 0.7.11+
 HW_RESTORE_FREQUENCY = 0xEB  # back to the radio's own frequency

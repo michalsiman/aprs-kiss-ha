@@ -1,8 +1,8 @@
 """A backup of everything the app keeps (settings, history, messages, BBS, Winlink, routes…) in one zip, and its restore.
 
 The zip holds the data folder as it is, with a small manifest (aprs-kiss-backup.json) that says it is ours. Left out:
-the app's own log, temporary files, what a backup or restore leaves behind, and the offline maps unless asked for
-(they can be large and are downloaded again). A restore is staged first (restore-pending.zip) and applied when the
+the app's own log, the window's place on this computer's screens, temporary files, what a backup or restore leaves
+behind, and the offline maps unless asked for (they can be large and are downloaded again). A restore is staged first (restore-pending.zip) and applied when the
 app starts again, before anything reads the folder: nothing running can then write an old file over a restored one.
 The files the backup replaces are kept in before-restore.zip.
 """
@@ -25,7 +25,7 @@ BEFORE = "before-restore.zip"
 PREFIX = "aprs-kiss-backup-"
 NAME_RE = re.compile(r"^aprs-kiss-backup-\d{4}-\d{2}-\d{2}-\d{4}(?:-\d+)?\.zip$")
 MAPS = "maps"
-_SKIP_FILES = {MANIFEST, PENDING, BEFORE, "update.json"}
+_SKIP_FILES = {MANIFEST, PENDING, BEFORE, "update.json", "window.json"}  # window.json: this computer's screens
 _SKIP_SUFFIXES = (".tmp", ".part", ".lock")
 
 

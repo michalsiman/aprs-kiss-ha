@@ -37,6 +37,8 @@ T1 = 10.0           # seconds to wait for an acknowledgement on a direct link (1
 T1_PER_DIGI = 0.5   # … and half as long again for each digipeater on the path
 T1_BACKOFF_MAX = 3  # a try in a row waits T1, 2×T1, 3×T1, then 3×T1 (connected only: connecting stays brisk)
 T2 = 1.0            # delay before acknowledging, so several frames get one RR
+T2_AUTO_MAX = 3.0   # automatic T2 at most (a peer's T1 is often 3 s or more)
+AIR_BAUD = 1200     # automatic T2: the next frame of a burst takes as long on the air as the last one did
 T3 = 300.0          # idle link check
 N2 = 8              # tries before the link is given up
 CONNECT_ATTEMPTS = N2 + 1  # the first SABM and its retries
@@ -72,6 +74,7 @@ class Session:
         self._t1: asyncio.TimerHandle | None = None
         self._t2: asyncio.TimerHandle | None = None
         self._t3: asyncio.TimerHandle | None = None
+        self.t2: float | None = None  # seconds before acknowledging; None = automatic (by the frame's length)
         self._reject_sent = False
         self._peer_busy = False
         self._rx_partial = ""
@@ -218,7 +221,16 @@ class Session:
         self._send(U_SABM | PF, command=True)
         self._start_t1()
 
+    def t2_seconds(self, length: int) -> float:
+        """How long to wait after the peer's I frame (of `length` bytes) before answering: set, or long enough for
+        another frame of the same length to arrive (at 1200 Bd), so a burst of frames is not cut by our reply."""
+        if self.t2 is not None:
+            return self.t2
+        return min(max(T2, T2 + (length + 20) * 8 / AIR_BAUD), max(T2, T2_AUTO_MAX))
+
     def _pump(self) -> None:
+        if self._t2:
+            return  # the peer may still be sending a burst: ours go when T2 ends (and carry the acknowledgement)
         while self._queue and not self._peer_busy and (self.vs - self.va) % 8 < WINDOW:
             info = self._queue.pop(0)
             self._unacked[self.vs] = info
@@ -318,13 +330,20 @@ class Session:
         self.vr = (self.vr + 1) % 8
         self._deliver(frame.info)
         if frame.poll_final:
+            self._cancel_t2()
             self._send(S_RR | PF | (self.vr << 5), command=False)
-        elif not self._t2:
-            self._t2 = self._loop.call_later(T2, self._send_rr)
+        else:  # each frame of a burst starts T2 again: we answer once the peer has stopped
+            self._cancel_t2()
+            self._t2 = self._loop.call_later(self.t2_seconds(len(frame.info)), self._send_rr)
 
     def _send_rr(self) -> None:
+        """T2 is over: what we have to send goes now (its I frames carry the acknowledgement), else an RR."""
         self._t2 = None
-        if self.state == CONNECTED:
+        if self.state != CONNECTED:
+            return
+        vs = self.vs
+        self._pump()
+        if self.vs == vs:
             self._send(S_RR | (self.vr << 5), command=False)
 
     def _deliver(self, data: bytes) -> None:

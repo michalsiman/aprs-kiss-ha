@@ -8,7 +8,7 @@ from typing import Any
 import aprslib
 from aprslib.exceptions import ParseError, UnknownFormat
 
-from . import deviceid
+from . import area, deviceid
 
 KEEP = (
     "from", "to", "via", "format", "latitude", "longitude", "symbol", "symbol_table", "comment",
@@ -23,9 +23,12 @@ def parse(tnc2: str) -> dict[str, Any]:
     try:
         packet = aprslib.parse(tnc2)
     except (ParseError, UnknownFormat) as err:
-        src, _, rest = tnc2.partition(">")
-        return {"from": src, "format": "unknown", "text": rest.partition(":")[2], "error": str(err)}
+        packet = _item(tnc2)
+        if packet is None:
+            src, _, rest = tnc2.partition(">")
+            return {"from": src, "format": "unknown", "text": rest.partition(":")[2], "error": str(err)}
     out = _keep(packet)
+    _area(out, tnc2.partition(":")[2])
     _mic_e_comment(out, tnc2.partition(":")[2])
     _reply_ack(packet, out)
     inner = packet.get("subpacket")
@@ -36,6 +39,46 @@ def parse(tnc2: str) -> dict[str, Any]:
         _mic_e_comment(out["thirdparty"], str(inner.get("raw", "")).partition(":")[2])
         _reply_ack(inner, out["thirdparty"])
     return out
+
+
+_ITEM = re.compile(r"\)([^!_]{3,9})([!_])(.*)", re.S)
+
+
+def _item(tnc2: str) -> dict[str, Any] | None:
+    """An item report (`)NAME!position…`, `_` when killed: APRS12c ch. 11), which aprslib does not read: its
+    position read as a plain position report, then named like an object (format "item")."""
+    head, sep, info = tnc2.partition(":")
+    m = _ITEM.fullmatch(info) if sep else None
+    if not m:
+        return None
+    try:
+        packet = aprslib.parse(f"{head}:!{m.group(3)}")
+    except (ParseError, UnknownFormat):
+        return None
+    if packet.get("latitude") is None:
+        return None
+    packet.update(format="item", object_name=m.group(1), alive=m.group(2) == "!", messagecapable=False)
+    return packet
+
+
+def _area(out: dict[str, Any], info: str) -> None:
+    """An area object or item (symbol `\\l`, APRS12c ch. 11): its shape from the 'Tyy/Cxx' extension, which
+    aprslib takes for a course and speed ('710/310'), or leaves in the comment ('8101310'). The comment is
+    what follows it (and a line's '{corridor}')."""
+    if out.get("format") not in ("object", "item") or out.get("symbol_table") != "\\" or out.get("symbol") != "l":
+        return
+    found = area.from_info(info)
+    if not found:
+        return
+    shape, rest = found
+    out["area"] = shape.as_dict()
+    out.pop("course", None)
+    out.pop("speed", None)
+    rest = re.sub(r"/A=-?\d{5,6}", "", rest).strip() if "altitude" in out else rest.strip()
+    if rest:
+        out["comment"] = rest
+    else:
+        out.pop("comment", None)
 
 
 def _mic_e_comment(out: dict[str, Any], info: str) -> None:
@@ -74,6 +117,10 @@ def _keep(packet: dict[str, Any]) -> dict[str, Any]:
             if isinstance(value, bytes):
                 value = value.decode("latin-1")
             out[key] = value
+    table = out.get("symbol_table")
+    if isinstance(table, str) and len(table) == 1 and "a" <= table <= "j":
+        # a compressed position's numeric overlay: a-j stand for 0-9 (APRS12c ch. 9), which aprslib leaves as is
+        out["symbol_table"] = str(ord(table) - ord("a"))
     _object_wind(out)
     return out
 
