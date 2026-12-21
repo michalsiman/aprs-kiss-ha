@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.28.0] - 2026-12-21
+
+Core synced with the app's stable 2.15.0: a connected session no longer sends a second acknowledgement after answering a peer's poll – used by the app; Home Assistant's entities do not change.
+
 ## [0.27.0] - 2026-12-19
 
 Core synced with the app's stable 2.14.0: area objects (circles, boxes, lines…) read and drawn, symbol overlays, sturdier serial TNC links, a connected session that no longer answers into a peer's burst of frames, and the TNC's persistence and slot time – used by the app; Home Assistant's entities do not change.

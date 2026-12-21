@@ -92,6 +92,8 @@ class Session:
         return Frame(self.remote, self.me, list(self.path), info, control, pid, command)
 
     def _send(self, control: int, command: bool, info: bytes = b"") -> None:
+        if control & 0x03 == 0x01 and (control >> 5) & 0x07 == self.vr:
+            self._cancel_t2()  # an RR, RNR or REJ with our N(R) (a poll's answer too): the pending one is not needed
         frame = self._frame(control, command, info)
         task = asyncio.ensure_future(self._send_frame(frame.encode()))
         task.add_done_callback(lambda t: t.exception() and _LOGGER.debug("Frame not sent: %s", t.exception()))
