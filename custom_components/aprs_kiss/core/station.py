@@ -508,7 +508,14 @@ class Station:
         `via`: "radio" (RF only), "internet" (APRS-IS only) or "both"; `path`: by radio over these digipeaters."""
         if via not in VIA:
             raise ValueError(f"via must be one of {', '.join(VIA)}")
-        to = str(Address.parse(to))
+        try:
+            to = str(Address.parse(to))
+        except ValueError:
+            # an unacknowledged message may go to a name longer than a callsign (TACTICAL, up to 9 characters)
+            name = to.strip().upper()
+            if want_ack or not 0 < len(name) <= 9 or not all(c.isalnum() or c == "-" for c in name):
+                raise
+            to = name
         msg_id = aprs.message_id(self._next_msg_number()) if want_ack else ""
         if self.ascii_messages:
             text = aprs.plain_ascii(text)

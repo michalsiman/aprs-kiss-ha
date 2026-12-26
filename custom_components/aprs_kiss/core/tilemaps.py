@@ -23,6 +23,7 @@ import gzip
 import logging
 import math
 import re
+import selectors
 import shutil
 import sqlite3
 import struct
@@ -80,7 +81,13 @@ class TileSource:
         pass
 
     def describe(self) -> str:
-        return f"{self.name or self.path.name} (zoom {self.min_zoom}–{self.max_zoom})"
+        return f"{self.title()} ({self.details()})"
+
+    def title(self) -> str:
+        return self.name or self.path.name
+
+    def details(self) -> str:
+        return f"zoom {self.min_zoom}–{self.max_zoom}"
 
 
 def _bounds(text: str | None) -> tuple[float, float, float, float] | None:
@@ -537,6 +544,26 @@ def import_file(source: str | Path, maps_dir: Path, keep_in_place: bool) -> list
     return [keep(source)]
 
 
+def moved_with_app(paths: list[str], maps_dir: Path) -> list[str]:
+    """The imported maps where they are now. iOS may give the app's data folder another name with an update of the
+    app (…/Application/<another ID>/…/data/maps): the files are there, the saved paths lead to the old one. A map
+    that is not at its path and is in maps_dir under the same name is taken from there; every other path stays."""
+    out = []
+    for path in paths:
+        old = Path(path)
+        if not old.exists():
+            parts = old.parts
+            for i in range(1, len(parts) - 1):
+                if parts[i - 1:i + 1] == (maps_dir.parent.name, maps_dir.name):
+                    now = maps_dir.joinpath(*parts[i + 1:])
+                    if ".." not in parts and now.exists():
+                        path = str(now)
+                        break
+        if path not in out:
+            out.append(path)
+    return out
+
+
 def remove_map(path: str | Path, maps_dir: Path) -> None:
     """Forget a map; delete it only when it lives in the app's own maps folder."""
     path = Path(path)
@@ -577,22 +604,49 @@ def draw_order(sources: list[TileSource], auto: bool = True) -> list[int]:
     return sorted(by_user, key=lambda i: (sources[i].max_zoom, -_area(sources[i]), -i))
 
 
+OPEN_FILES = 4096
+PORTS = 8  # the tiles come from this many ports in turn; see TileServer
+
+
+def allow_more_open_files() -> None:
+    """Macs, iPhones and iPads let an app open 256 files at once, connections included, and each tile takes two or
+    three (both ends of the connection are in this app). A screen of tiles from two maps went over that: the last
+    ones were hung up on, and the map library takes "connection closed" for a tile it cancelled itself – an empty
+    square, no error and no second try. The system lets an app raise this for itself."""
+    try:
+        import resource  # noqa: PLC0415 - not on Windows, which has no such limit
+    except ImportError:
+        return
+    with contextlib.suppress(ValueError, OSError):
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        wanted = OPEN_FILES if hard == resource.RLIM_INFINITY else min(OPEN_FILES, hard)
+        if soft != resource.RLIM_INFINITY and soft < wanted:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (wanted, hard))
+
+
 class TileServer:
-    """http://127.0.0.1:PORT/<key>/{z}/{x}/{y} for each open map; nothing else is served."""
+    """http://127.0.0.1:{s}/<key>/{z}/{x}/{y} for each open map; nothing else is served. {s} is one of the ports.
+
+    Several ports, because the map asks for a whole screen of tiles at once, for every open map, and a Mac refuses
+    connections past 128 waiting at one port, whatever the backlog asked for: more than that wait when the app is
+    busy (starting), and the refused tiles stay missing."""
 
     def __init__(self) -> None:
         self.sources: dict[str, TileSource] = {}
         self._lock = threading.Lock()
-        self._server: ThreadingHTTPServer | None = None
+        self._servers: list[ThreadingHTTPServer] = []
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
         self._generation = 0
 
     @property
-    def port(self) -> int:
-        if self._server is None:
+    def ports(self) -> list[int]:
+        if not self._servers:
             self._start()
-        return self._server.server_address[1]
+        return [server.server_address[1] for server in self._servers]
 
     def _start(self) -> None:
+        allow_more_open_files()
         sources = self.sources
         lock = self._lock
 
@@ -627,12 +681,33 @@ class TileServer:
 
         class Server(ThreadingHTTPServer):
             daemon_threads = True
+            request_queue_size = 128
+            timeout = 0  # handle_request: _accept has waited already
 
             def handle_error(self, request, client_address) -> None:
                 pass  # the map gave up on a tile (panned away): nothing to report
 
-        self._server = Server(("127.0.0.1", 0), Handler)
-        threading.Thread(target=self._server.serve_forever, name="aprs_kiss_tiles", daemon=True).start()
+        self._servers = [Server(("127.0.0.1", 0), Handler) for _ in range(PORTS)]
+        self._listen()
+
+    def _listen(self) -> None:
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._accept, name="aprs_kiss_tiles", daemon=True)
+        self._thread.start()
+
+    def _pause(self) -> None:
+        """Stop accepting; the ports stay open and connections wait."""
+        self._stop.set()
+        if self._thread:
+            self._thread.join()
+
+    def _accept(self) -> None:
+        with selectors.DefaultSelector() as selector:
+            for server in self._servers:
+                selector.register(server, selectors.EVENT_READ, server)
+            while not self._stop.is_set():
+                for key, _ in selector.select(0.5):
+                    key.data.handle_request()
 
     def set_maps(self, paths: list[str]) -> tuple[list[tuple[str, TileSource]], list[tuple[str, MapError]]]:
         """Open these maps (closing the old ones); ([(url, source)], [(path, error)])."""
@@ -644,6 +719,8 @@ class TileServer:
         for source in old:
             with contextlib.suppress(Exception):
                 source.close()
+        if not self._servers:
+            self._start()
         opened, failed = [], []
         new_sources: dict[str, TileSource] = {}
         for i, path in enumerate(paths):
@@ -654,16 +731,16 @@ class TileServer:
                 continue
             key = f"m{generation}x{i}"
             new_sources[key] = source
-            opened.append((f"http://127.0.0.1:{self.port}/{key}/{{z}}/{{x}}/{{y}}", source))
+            opened.append((f"http://127.0.0.1:{{s}}/{key}/{{z}}/{{x}}/{{y}}", source))
         with self._lock:
             self.sources.update(new_sources)
         return opened, failed
 
     def close(self) -> None:
-        if self._server:
-            self._server.shutdown()
-            self._server.server_close()
-            self._server = None
+        self._pause()
+        for server in self._servers:
+            server.server_close()
+        self._servers = []
         with self._lock:
             old = list(self.sources.values())
             self.sources.clear()

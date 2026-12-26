@@ -16,13 +16,13 @@ from typing import Any
 
 from .aprsis import DEFAULT_PORT as DEFAULT_APRSIS_PORT
 from .aprsis import DEFAULT_SERVER as DEFAULT_APRSIS_HOST
-from . import aprs, mapfilter, profiles, roadalert, trails, watch
+from . import adsb, aprs, mapfilter, profiles, roadalert, tracker, trails, watch
 from .ax25 import Address
 
 _LOGGER = logging.getLogger(__name__)
 
 APP_NAME = "aprs-kiss"
-VERSION = "2.15.0"
+VERSION = "2.16.0"
 # A beta (a pre-release on GitHub, tag vX.Y.Z-beta): betas take the next patch numbers (1.0.1, 1.0.2 …),
 # the next stable release a higher minor one (1.1.0), so updating always goes up.
 BETA = False
@@ -69,7 +69,8 @@ class Config:
     tracker_on: bool = False  # the tracker runs: our GPS position goes out again and again
     tracker_mode: str = "fixed"  # "fixed" every tracker_minutes, or "smart" (SmartBeaconing)
     tracker_minutes: int = 2
-    tracker_profile: str = "car"  # smart: walk, bike or car
+    tracker_profile: str = "car"  # smart: walk, bike, car or one of the user's own travel types
+    tracker_types: str = ""  # smart: the user's own travel types, JSON (see tracker.py)
     tracker_still_minutes: int = 60  # smart: standing still, once in this many minutes
     tracker_accurate: bool = False  # iOS: full GPS all the time the tracker runs; off, Wi-Fi-class fixes while
     # standing or between beacons (the GPS was over a third of the app's battery use)
@@ -132,9 +133,13 @@ class Config:
     ota_watch_until: float = 0.0
     trail_colors: str = ""  # a trail colour chosen per station, "OK1ABC-9=#1E88E5,..." (else each its own, trails.py)
     trail_calls: str = ""  # tracked stations, "OK1ABC-9,...": their trails drawn even with the trails off
+    # tactical callsigns themselves are in the state (tactical.py), not here
+    tactical_only: bool = False  # the map and the station list show only stations with a tactical (the filter)
+    tactical_receive: bool = True  # apply tactical callsigns others send in messages to TACTICAL (as Xastir)
     map_trails: bool = False  # the map draws where each moving station went, in the last map_trail_min minutes
     map_trail_min: int = 30  # how far back the trails go: 15 min … 24 h (the map's trails button)
     map_files: str = ""  # imported offline maps (MBTiles, PMTiles, …), one path per line
+    map_list: str = ""  # the imported maps hidden, renamed or put in another order in Settings (JSON, maplist.MapList)
     map_imported: bool = True  # offline: the imported map (when there is one) over the bundled one
     map_auto_order: bool = True  # imported maps: the most detailed on top; off: the order of the list (first on top)
     map_dos_retro: bool = False  # imported APRSdos maps drawn as APRSdos did: on black, nothing else under them
@@ -151,7 +156,7 @@ class Config:
     position_ambiguity: int = 0  # privacy: our position less exact (0 exact; 1 ≈ 200 m, 2 ≈ 2 km, 3 ≈ 20 km, 4 ≈ 110 km)
     send_motion: bool = True  # privacy: speed and course go out with the position
     send_altitude: bool = True  # privacy: the altitude goes out with the position
-    bulletin_km: int = 150  # the Bulletins screen: bulletins from stations this far (0 = all); heard by radio always
+    bulletin_km: int = 100  # the Bulletins screen: bulletins from stations this far (0 = all); heard by radio always
     # APRS OTA log to online logbooks: the QRZ logbook's access key; the eQSL.cc login (user empty: the callsign)
     qrz_key: str = ""
     eqsl_user: str = ""
@@ -161,6 +166,8 @@ class Config:
     aprsfi_key: str = ""
     aprsfi_calls: str = ""
     winlink_password: str = ""  # Winlink (APRSLink, WLNK-1): only characters of it go on air, never the password
+    aircraft_sort: str = "time"  # the Aircraft list (More): "time", "distance", "call" (flight or registration)
+    monitor_adsb: bool = True  # the frame monitor also shows the ADS-B aircraft ([ADS-B]) while a source is chosen
     stations_sort: str = "time"  # the Stations list: "time" (last heard first), "distance" (nearest first), "call"
     map_rf_direct: bool = False  # map: green lines to the stations heard straight (no digipeater)
     map_digi_cover: bool = False  # map: each digipeater's reach, lines to the stations it repeated first
@@ -186,6 +193,7 @@ class Config:
     map_offline: bool = False  # the bundled offline map (borders, cities) instead of OpenStreetMap tiles
     gps_source: str = "manual"  # "manual" (latitude/longitude above), "usb" (an NMEA GPS module), "phone", "gpsd"
     gps_type: str = ""  # the GPS for profiles that use one ("phone", "usb", "gpsd"); gps_source is what is in use
+    gps_off: bool = False  # switched off in the top bar: a phone with no position typed in keeps it off after a restart
     gps_device: str = ""  # its serial port
     gps_baudrate: int = 0  # 0 = find it automatically
     gpsd_host: str = "localhost"  # gpsd: where it runs (usually this computer)
@@ -203,6 +211,16 @@ class Config:
     tak_net_icons: bool = True  # name our icon set's pictures in the events; a TAK client without the set
     # installed draws its usual marker of the CoT type (ATAK's IconsMapAdapter falls back to it)
     tak_net_in: bool = False  # show TAK users heard on the network (multicast 239.2.3.1:6969) on the map
+    # ADS-B aircraft on the map (aprs_kiss_core/adsb.py): shown only, never sent, never in the station list
+    adsb_source: str = "off"  # "off", "local" (own receiver: readsb, dump1090…), "airplanes_live", "adsbexchange"
+    adsb_receiver: str = ""  # the own receiver's address (host, host:port or the aircraft.json URL;
+    # http://user:password@host/… for one behind a password, so a secret too: never shown or logged)
+    adsb_radius_km: int = 100  # online sources: aircraft within this distance of the map's middle
+    adsb_key: str = ""  # airplanes.live: the user's own API key (its X-API-Key header)
+    adsb_adsbx_key: str = ""  # ADS-B Exchange: the user's own RapidAPI key (x-rapidapi-key)
+    map_adsb: bool = True  # the map menu's "Aircraft (ADS-B)": drawn when a source is chosen
+    adsb_tag_fields: str = adsb.DEFAULT_TAGS  # under each aircraft's name on the map (adsb.TAG_FIELDS)
+    map_adsb_trails: bool = True  # the map menu's "Aircraft trails": each aircraft's last few minutes as a line
     vara_host: str = ""  # VARA FM's address for the terminal (empty = no VARA)
     vara_port: int = 8300  # its command port; the data port is the next one
     bbs_enabled: bool = False  # run the BBS server (its own SSID, below)
@@ -350,10 +368,19 @@ class Config:
         self.bulletin_km = max(0, int(self.bulletin_km or 0))
         self.alert_opacity = min(60, max(0, int(self.alert_opacity if self.alert_opacity is not None else 15)))
         self.radar_opacity = min(90, max(10, int(self.radar_opacity if self.radar_opacity is not None else 35)))
+        if self.adsb_source not in adsb.SOURCES:
+            self.adsb_source = "off"
+        self.adsb_radius_km = min(460, max(10, int(self.adsb_radius_km or 100)))
+        self.adsb_receiver = (self.adsb_receiver or "").strip()
+        self.adsb_key = str(self.adsb_key or "").strip()
+        self.adsb_adsbx_key = str(self.adsb_adsbx_key or "").strip()
+        self.adsb_tag_fields = adsb.tag_joined(adsb.tag_fields(self.adsb_tag_fields))
         if self.telemetry_via not in ("", "internet", "radio", "both"):
             self.telemetry_via = ""
         minutes = int(self.telemetry_minutes or 20)
         self.telemetry_minutes = minutes if minutes in (10, 20, 30, 60) else 20
+        if self.aircraft_sort not in ("time", "distance", "call"):
+            self.aircraft_sort = "time"
         if self.stations_sort not in ("time", "distance", "call"):
             self.stations_sort = "time"
         if self.units_distance not in ("", "km", "mi"):
@@ -368,8 +395,10 @@ class Config:
             self.clock_format = ""
         if self.gps_type not in profiles.GPS_TYPES:
             self.gps_type = self.gps_source if self.gps_source in profiles.GPS_TYPES else ""
+        types = tracker.load_types(self.tracker_types)
+        self.tracker_types = tracker.dump_types(types)
         profiles.normalize(self)
-        if self.tracker_profile not in ("walk", "bike", "car"):
+        if self.tracker_profile not in types:
             self.tracker_profile = "car"
         self.tracker_minutes = min(60, max(1, int(self.tracker_minutes or 2)))
         self.tracker_still_minutes = min(120, max(5, int(self.tracker_still_minutes or 60)))
@@ -381,6 +410,7 @@ class Config:
             self.watch_silent_min = 0
         if self.gps_source not in ("manual", "usb", "phone", "gpsd"):
             self.gps_source = "manual"
+        self.gps_off = bool(self.gps_off) and self.gps_source == "manual"  # a GPS chosen since: not off
         self.gpsd_host = str(self.gpsd_host or "").strip() or "localhost"
         self.gpsd_port = int(self.gpsd_port or 2947)
         if not 0 < self.gpsd_port < 65536:

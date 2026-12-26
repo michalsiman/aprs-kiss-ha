@@ -20,7 +20,8 @@ FAHRENHEIT_COUNTRIES = {"US", "LR", "BS", "BZ", "KY", "PW", "FM", "MH"}
 INHG_COUNTRIES = {"US"}  # the UK and Australia: hPa (millibars), as in Europe
 HPA_PER_INHG = 33.8638866667
 
-# the choices of "how far" in the map filter: the same steps in either unit, kept in whole kilometres
+# the choices of "how far" in the map filter, the bulletins and the weather alerts: the same steps in
+# either unit, kept in whole kilometres
 REACH_KM = (20, 50, 100)
 REACH_MI = (10, 30, 60)
 
@@ -183,10 +184,15 @@ class Units:
     # ─── the "how far" choices ─────
 
     def reach_choices(self) -> tuple[tuple[int, str], ...]:
-        """((km, label), …) for the map filter: 20 / 50 / 100 km, or 10 / 30 / 60 mi (kept as km)."""
+        """((km, label), …) for the map filter and the bulletins: 20 / 50 / 100 km, or 10 / 30 / 60 mi (kept as km)."""
         if self.miles:
             return tuple((round(mi * KM_PER_MI), str(mi)) for mi in REACH_MI)
         return tuple((km, str(km)) for km in REACH_KM)
+
+    def reach_nearest(self, km: float) -> int:
+        """A saved distance as the nearest of the choices (150 km from an older version, or 50 km after a change
+        to miles); 0 = no limit, stays."""
+        return min((c for c, _ in self.reach_choices()), key=lambda c: abs(c - km)) if km else 0
 
     # ─── dates and times ─────
 

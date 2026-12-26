@@ -113,9 +113,11 @@ def _iso(ts: float) -> str:
 
 
 def station_event(entry: dict[str, Any], now: float | None = None, stale_s: float = STALE_SECONDS,
-                  icons: bool = False) -> bytes | None:
+                  icons: bool = False, name: str | None = None) -> bytes | None:
     """A heard APRS station (the station list's entry) as a CoT event in XML; None without a position.
-    icons: name its picture in our icon set too (the TAK client needs the set installed)."""
+    icons: name its picture in our icon set too (the TAK client needs the set installed).
+    name: its tactical callsign, shown in TAK in place of the callsign (which goes first in the remarks;
+    the uid stays the callsign's, so a new name relabels the same marker)."""
     lat, lon = _finite(entry.get("latitude")), _finite(entry.get("longitude"))
     call = str(entry.get("call") or "")
     if lat is None or lon is None or not (-90 <= lat <= 90 and -180 <= lon <= 180) or not call:
@@ -126,13 +128,14 @@ def station_event(entry: dict[str, Any], now: float | None = None, stale_s: floa
         heard = now
     alt = _finite(entry.get("altitude"))
     hae = f"{alt:.1f}" if alt is not None else f"{tak.UNKNOWN:.1f}"
-    detail = [f"<contact callsign={quoteattr(call)}/>"]
+    detail = [f"<contact callsign={quoteattr(name or call)}/>"]
     speed, course = _finite(entry.get("speed")), _finite(entry.get("course"))
     if speed is not None or course is not None:
         detail.append(f'<track speed="{(speed or 0.0) / 3.6:.2f}" course="{(course or 0.0):.1f}"/>')
     last_rf = _finite(entry.get("last_rf"))
     how = "RF" if last_rf is not None and last_rf >= heard - 1 else "APRS-IS"
-    remarks = " ".join(x for x in (str(entry.get("comment") or "").strip(), f"(APRS {how})") if x)
+    remarks = " ".join(x for x in (call if name else "", str(entry.get("comment") or "").strip(), f"(APRS {how})")
+                       if x)
     detail.append(f"<remarks>{escape(remarks)}</remarks>")
     path = icon_path(entry.get("symbol"), entry.get("symbol_table")) if icons else None
     if path:
@@ -261,8 +264,10 @@ class TakGateway:
 
     def __init__(self, send_to: list[tuple[str, int]], listen: bool, stations: Callable[[], list[dict[str, Any]]],
                  on_event: Callable[[tak.TakEvent, str], None], send: bool = True,
-                 rf_only: bool = False, icons: bool = False) -> None:
+                 rf_only: bool = False, icons: bool = False,
+                 names: Callable[[], dict[str, str]] | None = None) -> None:
         self.send_to, self.listen, self.send = send_to, listen, send
+        self._names = names or dict  # call → tactical callsign
         self.rf_only, self.icons = rf_only, icons
         self._stations, self._on_event = stations, on_event
         self._out: asyncio.DatagramTransport | None = None
@@ -334,6 +339,12 @@ class TakGateway:
         self.heard_count += 1
         self._on_event(ev, addr[0] if addr else "")
 
+    def renamed(self, calls: list[str]) -> None:
+        """Tactical callsigns changed: these stations go again at the next flush, with their new name."""
+        for call in calls:
+            self._sent.pop(call, None)
+        self.notify()
+
     def notify(self) -> None:
         """Wake the gateway loop when a station was heard, instead of polling every 2 s."""
         wake = getattr(self, "_wake", None)
@@ -364,6 +375,7 @@ class TakGateway:
             self._resent = now
             self._sent = {k: v for k, v in self._sent.items() if now - v <= MAX_AGE}
         n = 0
+        names = self._names()
         for entry in self._stations():
             call = entry.get("call")
             heard = float((entry.get("last_rf") if self.rf_only else entry.get("last_heard")) or 0)
@@ -371,7 +383,7 @@ class TakGateway:
                 continue
             if not again and self._sent.get(call) == heard:
                 continue
-            data = station_event({**entry, "last_heard": heard}, now, icons=self.icons)
+            data = station_event({**entry, "last_heard": heard}, now, icons=self.icons, name=names.get(call))
             if data is None:
                 continue
             self._sent[call] = heard

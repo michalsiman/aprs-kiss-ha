@@ -30,6 +30,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from .aprs import MIC_E_STATUS
+from .tracker import load_types
 
 if TYPE_CHECKING:
     from .config import Config
@@ -42,7 +43,6 @@ OWN = ("comment", "send", "beacon_minutes", "tracker_mode", "tracker_minutes", "
        "pos_format", "mic_e_status", "gps_source", "latitude", "longitude")
 SENDS = ("off", "beacon", "tracker")  # nothing by itself, the beacon, the tracker
 TRACKER_MODES = ("fixed", "smart")
-MOVING = ("walk", "bike", "car")
 FORMATS = ("plain", "compressed", "mic_e")
 STATUSES = tuple(k for k in MIC_E_STATUS if k != "emergency")  # EMERGENCY is for all profiles, never stored
 SOURCES = ("manual", "gps")  # a fixed position, or the GPS (which one: Config.gps_type)
@@ -69,6 +69,7 @@ def load(conf: Config) -> list[dict[str, Any]]:
         raw = json.loads(conf.profiles) if conf.profiles else []
     except ValueError:
         raw = []
+    travel = load_types(conf.tracker_types)
     for p in raw if isinstance(raw, list) else []:
         try:
             ssid, symbol = int(p.get("ssid", 0)), str(p.get("symbol") or "/-")
@@ -85,7 +86,7 @@ def load(conf: Config) -> list[dict[str, Any]]:
                 item["tracker_mode"] = p["tracker_mode"]
             if isinstance(p.get("tracker_minutes"), int) and 1 <= p["tracker_minutes"] <= 60:
                 item["tracker_minutes"] = p["tracker_minutes"]
-            if p.get("tracker_profile") in MOVING:
+            if isinstance(p.get("tracker_profile"), str) and p["tracker_profile"] in travel:
                 item["tracker_profile"] = p["tracker_profile"]
             if p.get("send") in SENDS:
                 item["send"] = p["send"]
@@ -139,7 +140,7 @@ def _current(conf: Config) -> dict[str, Any]:
             "beacon_minutes": min(BEACON_MAX, max(BEACON_MIN, beacon)) if beacon else BEACON_DEFAULT,
             "tracker_mode": conf.tracker_mode if conf.tracker_mode in TRACKER_MODES else "fixed",
             "tracker_minutes": min(60, max(1, int(conf.tracker_minutes or 2))),
-            "tracker_profile": conf.tracker_profile if conf.tracker_profile in MOVING else "car",
+            "tracker_profile": conf.tracker_profile if conf.tracker_profile in load_types(conf.tracker_types) else "car",
             "pos_format": "mic_e" if conf.mic_e else "compressed" if conf.compressed else "plain",
             "mic_e_status": status,
             "gps_source": _source(conf.gps_source),
@@ -237,8 +238,8 @@ def set_active(data: dict[str, Any], **changes: Any) -> dict[str, Any]:
 
 def fix_sources(data: dict[str, Any], mobile: bool) -> dict[str, Any]:
     """Settings as a dict with the GPS and each profile's position source as this device can use them: a
-    phone has only its own GPS (and, with nothing typed in, uses it), a computer no phone GPS (settings
-    copied from a phone: the position typed in, a USB GPS offered for the GPS)."""
+    phone has only its own GPS (and, with nothing typed in, uses it unless switched off in the top bar), a
+    computer no phone GPS (settings copied from a phone: the position typed in, a USB GPS offered for the GPS)."""
     kind = data.get("gps_type") if data.get("gps_type") in GPS_TYPES else \
         data.get("gps_source") if data.get("gps_source") in GPS_TYPES else ""
     lost = bool(kind) and (kind != "phone") == mobile  # this device has no such GPS
@@ -247,7 +248,7 @@ def fix_sources(data: dict[str, Any], mobile: bool) -> dict[str, Any]:
 
     def fix(source: str, has_position: bool) -> str:
         source = "manual" if lost or source not in ("gps", *GPS_TYPES) else "gps"
-        return "gps" if mobile and source == "manual" and not has_position else source
+        return "gps" if mobile and source == "manual" and not has_position and not data.get("gps_off") else source
 
     source = fix(data.get("gps_source") or "manual", has)
     data["gps_source"] = data["gps_type"] if source == "gps" else "manual"

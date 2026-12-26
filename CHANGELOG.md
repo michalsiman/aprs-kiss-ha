@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.29.0] - 2026-12-26
+
+Core synced with the app's stable 2.16.0: ADS-B aircraft (with a copy of the FAA's registry, 1.2 MB), tactical callsigns, SmartBeaconing travel types of your own and the offline maps list – used by the app; ADS-B stays off and Home Assistant's entities do not change.
+
 ## [0.28.0] - 2026-12-21
 
 Core synced with the app's stable 2.15.0: a connected session no longer sends a second acknowledgement after answering a peer's poll – used by the app; Home Assistant's entities do not change.

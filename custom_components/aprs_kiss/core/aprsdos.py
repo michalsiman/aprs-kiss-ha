@@ -70,8 +70,14 @@ class DosMap:
     bounds: tuple[float, float, float, float] | None  # west, south, east, north
 
     def describe(self) -> str:
+        return f"{self.title()} – {self.details()}"
+
+    def title(self) -> str:
+        return self.path.name
+
+    def details(self) -> str:
         points = sum(len(f.points) for f in self.features)
-        return f"{self.path.name} – APRSdos, {len(self.features)} lines, {points} points, {len(self.labels)} labels"
+        return f"APRSdos, {len(self.features)} lines, {points} points, {len(self.labels)} labels"
 
 
 def _number(text: str) -> float:

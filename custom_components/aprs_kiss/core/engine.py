@@ -5,6 +5,7 @@ nothing about any user interface: everything that happens is announced to the
 listeners added with `add_listener(callback)` as `callback(kind, data)`:
 
     "monitor"       {"line": str}                   one frame, TNC style
+    "adsb_line"     {"line": str}                   an ADS-B aircraft for the frame monitor ([ADS-B])
     "terminal"      {"entry": {...}}                text of a connected session
     "state"         {"remote": str, "state": str}   a session changed state
     "bell"          {"remote": str}                 the other side of a connected link sent :BELL
@@ -32,8 +33,9 @@ from pathlib import Path
 from typing import Any
 
 from . import aprs as aprs_build
-from . import aprsfi
+from . import adsb, aprsfi
 from . import direwolf
+from . import tactical
 from . import kissserver, lastheard, locgrid, logupload, mesnet, ota, queries, thursday, watch, wxnow
 from . import bulletins as bln
 from . import nwsalert, nwsareas
@@ -44,7 +46,7 @@ from .aprsis import AprsIsClient, gate_to_is, passcode, third_party
 from .ax25 import PF, U_DM, U_SABM, Address, Frame, frequency_command
 from .bbs import BbsConfigError, BbsServer
 from . import digipeater, diskguard, netrom, packetlog, pirecover, tak, uvcore, yapp
-from .tracker import Tracker, course_speed, distance_m
+from .tracker import Tracker, course_speed, distance_m, load_types
 from . import routes
 from .station import MY_TRACK_POINTS, _track as station_track
 from . import takgate
@@ -57,7 +59,7 @@ from .services import SERVICES
 from .session import CONNECT_ATTEMPTS, CONNECTED, CONNECTING, DISCONNECTED, Session
 from .station import VIA as STATION_VIA
 from . import telemetry
-from . import wl2k
+from . import units, wl2k
 from .wl2k import telnet as wl2k_telnet
 from .geotext import position_to_locator
 from .station import Station, StationConfig, TransmitRefused
@@ -154,6 +156,9 @@ class Engine:
         self._msg_counter = 0
         self.messages_deleted: dict[str, float] = {}  # conversations deleted: when (aprs.fi must not bring them back)
         self.aprsfi_synced = 0.0  # message history last fetched from aprs.fi (0: never)
+        # tactical callsigns (tactical.py): callsign → {"tac": …, "from": …}; tactical_names: callsign → tactical
+        self.tacticals: dict[str, dict[str, str]] = {}
+        self.tactical_names: dict[str, str] = {}
         self._aprsfi_asked: dict[str, float] = {}  # "" (all) or a conversation: when last asked by itself
         self._aprsfi_fails = 0
         self.aprsfi_error = ""  # why the last fetch from aprs.fi failed ("" after one that worked): shown to the user
@@ -162,6 +167,9 @@ class Engine:
         self.monitor: deque[str] = deque(maxlen=MONITOR_LINES)
         self.packet_log = packetlog.PacketLog()  # the raw frames, for the packet log (hex) and a capture file
         self.monitor_rf: deque[str] = deque(maxlen=MONITOR_LINES)  # the same without APRS-IS lines
+        # the ADS-B aircraft's lines, kept apart so a sky full of them never pushes the frames out (merged on screen)
+        self.monitor_adsb: deque[str] = deque(maxlen=MONITOR_LINES)
+        self._adsb_logged: dict[str, float] = {}  # aircraft → when its last monitor line was written
         self.terminal: deque[dict[str, Any]] = deque(maxlen=TERMINAL_LINES)
         self.chat: deque[dict[str, Any]] = deque(maxlen=CHAT_LINES)
         # #APRSThursday: the HOTG group's traffic and ANSRVR's answers, kept out of the inbox.
@@ -239,6 +247,9 @@ class Engine:
         self._uvcore_parts = uvcore.Reassembler()  # CoT in fragments from UV-CORE
         self._uvcore_pinged = 0.0  # when we last answered a UV-CORE ping (one answer a minute at most)
         self._tak_task: asyncio.Task | None = None
+        # ADS-B aircraft for the map (adsb.py): asked for only while a map is on screen, never sent anywhere
+        self.adsb = adsb.Aircraft()
+        self._adsb_task: asyncio.Task | None = None
         self.gps_error = ""
         self._gps_shown: tuple | None = None
         self._bbs_task: asyncio.Task | None = None
@@ -299,20 +310,7 @@ class Engine:
         self.accept_incoming = (conf.accept_incoming or conf.files_accept) and not bbs
         self.igate_rx = conf.igate_rx and not bbs
         self.igate_tx = conf.igate_tx and not bbs
-        if conf.connection == "direwolf":  # the sound-card modem: started by the connection, stopped with us
-            direwolf.MODEM.configure(direwolf.find_binary(conf.direwolf_path) or "",
-                                     direwolf.make_config(conf.callsign, conf.direwolf_adevice, conf.direwolf_ptt,
-                                                          conf.direwolf_port), self._folder)
-        self.connection = KissConnection(
-            TncSettings(kind=conf.connection, host=conf.host,
-                        port=int(conf.direwolf_port if conf.connection == "direwolf" else conf.port), device=conf.device,
-                        baudrate=int(conf.baudrate), txdelay_ms=conf.txdelay_ms or None,
-                        persistence=conf.kiss_persistence or None, slottime_ms=conf.kiss_slottime_ms or None,
-                        init_commands=conf.tnc_init_commands() if conf.connection in ("serial", "usb") else (),
-                        exit_kiss=conf.tnc_exit_kiss and conf.connection in ("serial", "usb")),
-            self._on_frame,
-            self._on_connection_state,
-        )
+        self._build_tnc()
         self.station = Station(
             StationConfig(str(self.me), conf.paths(), conf.symbol, conf.comment),
             self.send_frame, parse, self._on_packet, self._on_message, self._on_update, self._next_msg_number,
@@ -337,7 +335,7 @@ class Engine:
             self.takgate = takgate.TakGateway(
                 takgate.targets(conf.tak_net_targets, self.on_phone), conf.tak_net_in,
                 lambda: list(self.station.heard.values()), self._tak_net_event, send=conf.tak_net_out,
-                rf_only=conf.tak_net_rf_only, icons=conf.tak_net_icons)
+                rf_only=conf.tak_net_rf_only, icons=conf.tak_net_icons, names=lambda: self.tactical_names)
         self.vara = None
         # VARA and Data2G run on a computer: a phone never talks to them (a setting from a computer's backup stays)
         if conf.vara_host and conf.configured and not self.exclusive_mode and not self.on_phone:
@@ -345,6 +343,28 @@ class Engine:
                                             self._vara_state, self._vara_text, self._on_update)
             self.vara.listen = self.accept_incoming  # a file (or a chat) from another station over VARA too
             self.vara.on_data = self._vara_data
+        self._build_is()
+
+    def _build_tnc(self) -> None:
+        conf = self.config
+        if conf.connection == "direwolf":  # the sound-card modem: started by the connection, stopped with us
+            direwolf.MODEM.configure(direwolf.find_binary(conf.direwolf_path) or "",
+                                     direwolf.make_config(conf.callsign, conf.direwolf_adevice, conf.direwolf_ptt,
+                                                          conf.direwolf_port), self._folder)
+        self.connection = KissConnection(
+            TncSettings(kind=conf.connection, host=conf.host,
+                        port=int(conf.direwolf_port if conf.connection == "direwolf" else conf.port), device=conf.device,
+                        baudrate=int(conf.baudrate), txdelay_ms=conf.txdelay_ms or None,
+                        persistence=conf.kiss_persistence or None, slottime_ms=conf.kiss_slottime_ms or None,
+                        init_commands=conf.tnc_init_commands() if conf.connection in ("serial", "usb") else (),
+                        exit_kiss=conf.tnc_exit_kiss and conf.connection in ("serial", "usb")),
+            self._on_frame,
+            self._on_connection_state,
+        )
+
+    def _build_is(self) -> None:
+        conf = self.config
+        self.station.send_is = None
         self.aprsis: AprsIsClient | None = None
         if conf.aprsis_on and conf.callsign and not self.exclusive_mode:
             code = conf.aprsis_passcode or passcode(str(self.me))
@@ -815,6 +835,8 @@ class Engine:
                 self.thursday.extend(ordered)
             self.messages_deleted = dict(stored.get("messages_deleted") or {})
             self.aprsfi_synced = float(stored.get("aprsfi_synced", 0) or 0)
+            self.tacticals = tactical.from_state(stored.get("tactical"))
+            self.tactical_names = tactical.names(self.tacticals)
             self.thursday_joined = float(stored.get("thursday_joined", 0) or 0)
             self.thursday_cq = float(stored.get("thursday_cq", 0) or 0)
             self.ota.extend(stored.get("ota", []))
@@ -889,6 +911,20 @@ class Engine:
         self.aprsfi_wanted()
         self._on_update()
 
+    def _drop_sessions(self) -> None:
+        """The packet links and their file transfers, ours and the BBS's: gone with the TNC."""
+        for s in self.sessions.values():
+            s.close()
+        self.sessions.clear()
+        for key in list(self._yapp):
+            self._transfer_link_gone(key, "stopped")
+        self._offers.clear()
+        for s in self.bbs_sessions.values():
+            s.close()
+        self.bbs_sessions.clear()
+        if self.bbs:
+            self.bbs.conns.clear()
+
     async def stop(self) -> None:
         self.running = False
         self.mesnet.close()
@@ -897,12 +933,7 @@ class Engine:
         if self.api:
             await self.api.stop()
             self.api = None
-        for s in self.sessions.values():
-            s.close()
-        self.sessions.clear()
-        for key in list(self._yapp):
-            self._transfer_link_gone(key, "stopped")
-        self._offers.clear()
+        self._drop_sessions()
         if self.gps:
             await self.gps.stop()
         if self.vara:
@@ -914,11 +945,6 @@ class Engine:
             with contextlib.suppress(asyncio.CancelledError):
                 await self._tak_task
             self._tak_task = None
-        for s in self.bbs_sessions.values():
-            s.close()
-        self.bbs_sessions.clear()
-        if self.bbs:
-            self.bbs.conns.clear()
         if self._bbs_task:
             self._bbs_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
@@ -965,10 +991,42 @@ class Engine:
         tx = self.station.tx_enabled and config.configured
         heard = self.station.heard
         await self.stop()
+        asked = ("adsb_source", "adsb_receiver", "adsb_key", "adsb_adsbx_key")
+        if any(getattr(config, k) != getattr(self.config, k) for k in asked):
+            self.adsb.clear()  # another source, address or key: not the old one's answer (or error) any more
         self.config = config
         self._build(tx_enabled=tx)
         self.station.heard = heard  # the stations heard stay on the map and in the list
         await self.start()
+
+    async def switch_link(self, config: Config, link: str) -> None:
+        """New settings in which only this link was switched on or off ("tnc", "is", "gps"; the top bar): the others
+        run on – the radio stays connected and its packet links open when APRS-IS or the GPS is switched."""
+        if not (self.running and self.config.configured):
+            await self.reconfigure(config)
+            return
+        self.config = config
+        if link == "tnc":
+            self._drop_sessions()  # nothing carries them any more
+            await self.connection.stop()
+            await direwolf.MODEM.stop()
+            self._build_tnc()
+            if config.tnc_enabled:
+                await self.connection.start()
+        elif link == "is":
+            if self.aprsis:
+                await self.aprsis.stop()
+            self._build_is()
+            if self.aprsis:
+                await self.aprsis.start()
+        else:
+            if self.gps:
+                await self.gps.stop()
+            self._build_gps()
+            if self.gps:
+                await self.gps.start()
+            self._follow_is_area()  # the position typed in may be elsewhere
+        self._on_update()
 
     def forget_heard(self) -> int:
         """All heard stations forgotten (a new place, a test, an event): the list and the map start empty and
@@ -1025,13 +1083,117 @@ class Engine:
                 "ota": list(self.ota), "ota_state": self.ota_state.as_dict(), "ota_log": self.ota_log,
                 "ota_awards": self.ota_awards, "ota_seen": self.ota_seen, "bulletins": self.board.state(), "objects": self.objects.state(),
                 "telemetry_seq": self.telemetry.seq, "messages_deleted": self.messages_deleted,
-                "aprsfi_synced": self.aprsfi_synced, "mesnet": self.mesnet.state()}
+                "aprsfi_synced": self.aprsfi_synced, "mesnet": self.mesnet.state(),
+                "tactical": tactical.to_state(self.tacticals)}
 
     def _schedule_save(self) -> None:
         if self._save_handle:
             return
         loop = asyncio.get_running_loop()
         self._save_handle = loop.call_later(SAVE_DELAY, lambda: self._spawn(self.save()))
+
+    # ─── ADS-B aircraft (map only) ─────────────────────────────────────────
+
+    def adsb_want(self, lat: float, lon: float) -> None:
+        """The map is on screen around this point and wants aircraft: asking starts (or goes on). It stops by
+        itself IDLE_SECONDS after the map last asked (another screen, the app in the background)."""
+        if self.config.adsb_source == "off" or not self.running:
+            return
+        self.adsb.want(lat, lon)
+        if self._adsb_task is None or self._adsb_task.done():
+            self._adsb_task = asyncio.get_running_loop().create_task(self._adsb_loop(), name="aprs_kiss_adsb")
+            self._tasks.add(self._adsb_task)
+            self._adsb_task.add_done_callback(self._tasks.discard)
+
+    def adsb_check(self) -> None:
+        """Settings is on screen: ask the chosen source as the map would (around the map's last middle, else where
+        we are), so its state shows there while it is being set up."""
+        where = self.adsb.wanted_where or self.my_position() or (0.0, 0.0)
+        self.adsb_want(*where)
+
+    def adsb_status(self) -> dict[str, Any] | None:
+        """How the aircraft source (as saved) answers: None while it is off. `connecting`: asked and not answered
+        yet (asking again while connected is not said); `error`: how the last try ended, `retry_in`: seconds to
+        the next one."""
+        source = self.config.adsb_source
+        if source == "off":
+            return None
+        fresh = self.adsb.updated and time.time() - self.adsb.updated < max(30.0, 3 * adsb.interval(source))
+        connected = bool(fresh) and not self.adsb.error
+        return {"source": source, "error": self.adsb.error, "connected": connected,
+                "connecting": not connected and (self.adsb.trying or not self.adsb.error),
+                "retry_in": self.adsb.retry_in(),
+                "aircraft": len(self.adsb.aircraft),
+                "where": self.adsb.local_url if source == "local" else adsb.SITES.get(source, source)}
+
+    def _adsb_monitor(self, found: list[dict[str, Any]]) -> None:
+        """The aircraft for the frame monitor: a line when one is first heard, then at most every
+        adsb.MONITOR_SECONDS while it keeps sending (an emergency squawk at once)."""
+        logged = self._adsb_logged
+        for ac in found:
+            before = logged.get(ac["hex"])
+            every = 5 if adsb.emergency(ac) else adsb.MONITOR_SECONDS
+            if before is not None and ac["time"] - before < every:
+                continue
+            logged[ac["hex"]] = ac["time"]
+            entry = f"{time.strftime('%H:%M:%S')} << {adsb.monitor_line(ac)}"
+            self.monitor_adsb.append(entry)
+            self._emit("adsb_line", {"line": entry})
+        for hexid in [h for h in logged if h not in self.adsb.aircraft]:
+            del logged[hexid]
+
+    async def _adsb_loop(self) -> None:
+        agent = f"aprs-kiss/{VERSION} (+https://github.com/michalsiman/aprs-kiss-app)"
+        failures = 0
+        source = ""
+        hold_until = 0.0  # the service asked us to wait (429) until then (monotonic)
+        while self.running and self.adsb.wanted():
+            conf = self.config
+            if conf.adsb_source != source:  # another source chosen: the old one's aircraft go
+                if source:
+                    self.adsb.clear()
+                source, hold_until, failures = conf.adsb_source, 0.0, 0
+            if source == "off":
+                self.adsb.clear()
+                break
+            if time.monotonic() < hold_until:
+                await asyncio.sleep(1)  # waiting as asked; a change of source is noticed within a second
+                continue
+            self.adsb.trying, self.adsb.next_try_at = True, None
+            if self.adsb_status()["connecting"]:
+                self._emit("adsb")  # shown while the answer is awaited (up to adsb.TIMEOUT)
+            try:
+                lat, lon = self.adsb.wanted_where or self.my_position() or (0.0, 0.0)
+                if source == "local":
+                    payload, self.adsb.local_url = await asyncio.to_thread(
+                        adsb.fetch_local, conf.adsb_receiver, agent, self.adsb.local_url)
+                elif source == "adsbexchange":
+                    payload = await asyncio.to_thread(adsb.fetch_adsbx, lat, lon, conf.adsb_radius_km, agent,
+                                                      conf.adsb_adsbx_key)
+                else:
+                    payload = await asyncio.to_thread(adsb.fetch_online, lat, lon, conf.adsb_radius_km, agent,
+                                                      conf.adsb_key)
+                now = time.time()
+                found = adsb.parse(payload, now)
+                if conf.adsb_source == source:  # not changed while asking
+                    self.adsb.update(found, now)
+                    self._adsb_monitor(found)
+                failures = 0
+            except adsb.AdsbError as err:
+                failures = min(failures + 1, 6)
+                if self.adsb.error != str(err):
+                    _LOGGER.info("ADS-B (%s): %s", source, err)
+                self.adsb.error = str(err)
+                self.adsb.expire(time.time())
+                if err.retry_after:
+                    hold_until = time.monotonic() + err.retry_after
+            finally:
+                self.adsb.trying = False
+            pause = adsb.interval(source) * (2 ** max(0, failures - 1))  # failing: less and less often (at most 32×)
+            if failures:
+                self.adsb.next_try_at = time.time() + max(pause, hold_until - time.monotonic())
+            self._emit("adsb")
+            await asyncio.sleep(pause)
 
     def _spawn(self, coro) -> None:
         task = asyncio.get_running_loop().create_task(coro)
@@ -1093,6 +1255,7 @@ class Engine:
             "takgate": {"sent": self.takgate.sent_count, "heard": self.takgate.heard_count,
                         "error": self.takgate.last_error} if self.takgate else None,
             "kiss_server": self.kiss_server.status() if self.kiss_server else None,
+            "adsb": self.adsb_status(),
             "vara": {"link": self.vara.link_up, "error": self.vara.last_error, "state": self.vara.state,
                      "ptt": self.vara.ptt, "busy": self.vara.busy} if self.vara else None,
         }
@@ -1242,6 +1405,9 @@ class Engine:
         self._telemetry_heard(packet)
         self._emit("packet", packet)
         self._bulletin_in(packet, "radio")
+        self._tactical_in(packet)
+        if isinstance(packet.get("thirdparty"), dict):
+            self._tactical_in(packet["thirdparty"])  # relayed to our radio by an iGate
         if packet.get("format") == "unknown" and self.config.answer_queries:
             asked = queries.general(packet.get("text") or "")
             if asked:
@@ -1309,6 +1475,7 @@ class Engine:
         src = packet.get("from", "")
         if packet.get("format") != "message" or (packet.get("addresse") or "").upper().startswith("NWS"):
             self._bulletin_in(packet, "internet")
+        self._tactical_in(packet)
         if self.station.handle_is_packet(packet):
             self.igate_stats["is_messages"] += 1
             return
@@ -1387,6 +1554,7 @@ class Engine:
         c, t = self.config, self.tracker
         t.mode, t.fixed_minutes, t.profile, t.still_minutes = (c.tracker_mode, c.tracker_minutes,
                                                                c.tracker_profile, c.tracker_still_minutes)
+        t.types = load_types(c.tracker_types)
 
     def set_tracking(self, on: bool) -> None:
         """Start (the first position goes out at once) or stop the tracker."""
@@ -1710,6 +1878,86 @@ class Engine:
         return {"km": round(distance_m(*here, there["latitude"], there["longitude"]) / 1000, 2),
                 "bearing": round(math.degrees(math.atan2(y, x)) % 360)}
 
+    # ─── tactical callsigns ──────────────────────────────────────────────
+
+    def _tactical_in(self, packet: dict[str, Any]) -> None:
+        """A message to TACTICAL (as Xastir sends them): applied when the user lets others' assignments in,
+        never over one set here. Our own coming back changes nothing."""
+        if (packet.get("format") != "message" or not self.config.tactical_receive
+                or (packet.get("addresse") or "").strip().upper() != tactical.ADDRESSEE
+                or packet.get("response") in ("ack", "rej")):
+            return
+        sender = str(packet.get("from") or "").strip().upper()
+        if not sender or sender == str(self.me).upper():
+            return
+        pairs = tactical.parse_message(sender, aprs_build.fix_mojibake(packet.get("message_text") or ""))
+        changed = tactical.apply_received(self.tacticals, pairs, sender)
+        if changed:
+            _LOGGER.info("Tactical callsigns from %s: %s", sender, ", ".join(changed))
+            self._tacticals_changed(changed, sender)
+
+    def set_tactical(self, call: str, tac: str) -> bool:
+        """The user sets ("" clears) a station's tactical callsign: a local one, which others cannot change.
+        False when it cannot be a tactical (tactical.clean)."""
+        key, tac_ok = tactical.valid_call(call), tactical.clean(tac)
+        if not key or tac_ok is None:
+            return False
+        old = self.tacticals.get(key)
+        if tac_ok:
+            if old and old["tac"] == tac_ok and not old.get("from"):
+                return True
+            self.tacticals[key] = {"tac": tac_ok, "from": ""}
+            if old and not old.get("from") and old.get("sent"):  # others still know the old name: a clear must go
+                self.tacticals[key]["sent"] = old["sent"]
+        elif old:
+            del self.tacticals[key]
+        else:
+            return True
+        self._tacticals_changed([key], "")
+        return True
+
+    def _tacticals_changed(self, calls: list[str], sender: str) -> None:
+        self.tactical_names = tactical.names(self.tacticals)
+        self._schedule_save()
+        self._emit("tactical", {"calls": calls, "from": sender})
+        if self.takgate:
+            self.takgate.renamed(calls)  # TAK shows the new name now, not at the next resend
+        self._on_update()
+
+    async def send_tacticals(self, pairs: list[tuple[str, str]], via: str = "both") -> int:
+        """Send tactical assignments ("CALL=TAC", "CALL=" to clear) to TACTICAL: only ever on the user's own
+        tap. Each message at most 67 characters, unnumbered (nobody acknowledges TACTICAL, so it goes once).
+        The way is remembered with each one of ours, for its clearing later. How many messages went."""
+        texts = tactical.message_texts(pairs)
+        for text in texts:
+            await self.send_aprs_message(tactical.ADDRESSEE, text, via=via, want_ack=False)
+        marked = False
+        for call, tac in pairs:
+            item = self.tacticals.get(call.upper())
+            if tac and item and item["tac"] == tac and not item.get("from") and via in tactical.WAYS:
+                item["sent"], marked = via, True
+        if marked:
+            self._schedule_save()
+        return len(texts)
+
+    def clear_sends(self, call: str) -> str:
+        """The way clearing this station's tactical goes to TACTICAL: how ours was last sent; "" when it never
+        went (or is someone else's)."""
+        item = self.tacticals.get(str(call).upper())
+        return item.get("sent", "") if item and not item.get("from") else ""
+
+    async def clear_tactical(self, call: str) -> str:
+        """The user clears a station's tactical; when ours had been sent to TACTICAL, the clearing ("CALL=") goes
+        the same way – the user's own tap on Clear. Cleared here even when the sending fails. The way, or ""."""
+        key = tactical.valid_call(call)
+        way = self.clear_sends(key) if key else ""
+        if not key or key not in self.tacticals:
+            return ""
+        self.set_tactical(key, "")
+        if way:
+            await self.send_tacticals([(key, "")], via=way)
+        return way
+
     # ─── bulletins ───────────────────────────────────────────────────────
 
     def _bulletin_in(self, packet: dict[str, Any], via: str) -> None:
@@ -1773,7 +2021,7 @@ class Engine:
         looked up again (the sender's position may have come after its bulletin). A weather alert: how far
         its areas are, when they are known. nws True: only the weather service's alerts (their own screen),
         False: only the rest (the Bulletins screen), None: all."""
-        limit = int(self.config.bulletin_km or 0)
+        limit = units.current.reach_nearest(self.config.bulletin_km)
         out = []
         for e in sorted(self.board.heard, key=lambda e: e.get("time", 0), reverse=True):
             if nws is not None and self.is_alert_entry(e) != nws:
