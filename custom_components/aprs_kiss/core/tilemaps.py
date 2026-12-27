@@ -25,6 +25,7 @@ import math
 import re
 import selectors
 import shutil
+import socket
 import sqlite3
 import struct
 import subprocess
@@ -731,10 +732,42 @@ class TileServer:
                 continue
             key = f"m{generation}x{i}"
             new_sources[key] = source
-            opened.append((f"http://127.0.0.1:{{s}}/{key}/{{z}}/{{x}}/{{y}}", source))
+            opened.append((self._url(key), source))
         with self._lock:
             self.sources.update(new_sources)
         return opened, failed
+
+    def answers(self) -> bool:
+        """Every port still takes connections."""
+        for server in self._servers:
+            try:
+                socket.create_connection(server.server_address[:2], timeout=2).close()
+            except OSError:
+                return False
+        return True
+
+    def revive(self) -> list[tuple[str, TileSource]] | None:
+        """iOS closes the ports of an app it has put to sleep, and they stay dead when the app goes on: every tile
+        is refused from then on. If so, new ones for the maps, which stay open: [(url, source)]; None: all is well.
+        The addresses are new too, so the map asks for the tiles that failed again."""
+        if not self._servers or self.answers():
+            return None
+        self._pause()
+        dead = self._servers
+        self._start()  # then the old ones closed: there are always ports to tell the map
+        for server in dead:
+            with contextlib.suppress(OSError):
+                server.server_close()
+        with self._lock:
+            self._generation += 1
+            sources = {f"m{self._generation}x{i}": source for i, source in enumerate(self.sources.values())}
+            self.sources.clear()
+            self.sources.update(sources)
+        return [(self._url(key), source) for key, source in sources.items()]
+
+    @staticmethod
+    def _url(key: str) -> str:
+        return f"http://127.0.0.1:{{s}}/{key}/{{z}}/{{x}}/{{y}}"
 
     def close(self) -> None:
         self._pause()

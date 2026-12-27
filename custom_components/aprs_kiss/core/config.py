@@ -22,7 +22,7 @@ from .ax25 import Address
 _LOGGER = logging.getLogger(__name__)
 
 APP_NAME = "aprs-kiss"
-VERSION = "2.16.0"
+VERSION = "2.16.1"
 # A beta (a pre-release on GitHub, tag vX.Y.Z-beta): betas take the next patch numbers (1.0.1, 1.0.2 …),
 # the next stable release a higher minor one (1.1.0), so updating always goes up.
 BETA = False
@@ -234,6 +234,7 @@ class Config:
     bbs_sentence_ok: bool = False  # the BBS SERVER sentence was typed once: not asked again
     tak_sentence_ok: bool = False  # the same for TAK  # the first start asked which language to use
     run_background: bool = False  # Android: keep running when not on screen (a notification shows it)
+    location_told: bool = False  # Android: the user agreed to the location being used in the background too
     keep_screen_on: str = "never"  # "never", "tak" (while TAK runs), "power" (while plugged in) or "always": the screen does not go dark
     sound_tx: bool = False  # a short beep whenever the radio transmits
     sound_messages: bool = True  # a sound for a new APRS message
@@ -243,6 +244,8 @@ class Config:
     # Message Groups (APRS 1.2 ch. 14): addressees read besides our own callsign; never acknowledged. None unless
     # chosen: over APRS-IS they come from the whole world
     message_groups: str = ""
+    # callsigns whose messages, packet chat, bulletins and offered files are not shown (every SSID of them)
+    blocked_calls: str = ""
     groups_opt_in: bool = True  # saved from 2.10.1 on; missing = 2.10.0 saved its "ALL, QST, CQ" default (cleared)
     backup_auto: bool = False  # a computer: a backup of all the app's data once a day, into backup_folder
     backup_folder: str = ""  # empty: aprs-kiss-backups in the home folder
@@ -308,6 +311,7 @@ class Config:
             self.api_port = 8765
         self.backup_keep = max(0, int(self.backup_keep or 0))
         self.message_groups = ", ".join(self.groups())
+        self.blocked_calls = ", ".join(self.blocked())
         if self.mic_e_status == "emergency" and is_placeholder_call(self.callsign):
             self.mic_e_status = "en_route"  # an EMERGENCY needs a real callsign: help must know who calls
         self.aprsis_filter = " ".join(str(self.aprsis_filter or "").split())[:512]  # one line, single spaces
@@ -437,6 +441,25 @@ class Config:
                     and word != str(self.callsign or "").strip().upper() and word not in out):
                 out.append(word)
         return out
+
+    def blocked(self) -> list[str]:
+        """The blocked callsigns without their SSIDs, in capitals, each once; our own is never one of them."""
+        mine = str(self.callsign or "").strip().upper().split("-")[0]
+        out: list[str] = []
+        for word in str(self.blocked_calls or "").replace(";", ",").replace(",", " ").split():
+            base = word.strip().upper().split("-")[0]
+            if base and base != mine and base not in out:
+                out.append(base)
+        return out
+
+    def is_blocked(self, call: str | None) -> bool:
+        """The station, with any SSID, was blocked by the user."""
+        return bool(self.blocked_calls) and str(call or "").strip().upper().split("-")[0] in self.blocked()
+
+    def set_blocked(self, call: str, on: bool) -> None:
+        base = str(call or "").strip().upper().split("-")[0]
+        self.blocked_calls = ", ".join([c for c in self.blocked() if c != base] + ([base] if on else []))
+        self.blocked_calls = ", ".join(self.blocked())  # as kept: never our own
 
     def retry_delays(self) -> tuple[int, ...]:
         """The message retry schedule: 1–10 waits of 10 s to 1 h (anything else falls back to the default)."""

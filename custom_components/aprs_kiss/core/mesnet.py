@@ -134,8 +134,9 @@ class MesNet:
 
     def __init__(self, me: Callable[[], Address], send: Callable[[bytes], Awaitable[None]],
                  locator: Callable[[], str | None], on_change: Callable[[str, dict[str, Any]], None],
-                 baud: Callable[[], int] = lambda: 1200) -> None:
+                 baud: Callable[[], int] = lambda: 1200, blocked: Callable[[str], bool] = lambda _call: False) -> None:
         self._me, self._send, self._locator, self._on_change, self._baud = me, send, locator, on_change, baud
+        self._blocked = blocked  # stations whose messages the user does not want
         self.messages: list[dict[str, Any]] = []
         self.heard: dict[str, dict[str, Any]] = {}  # by base callsign
         self.groups: list[str] = []
@@ -252,7 +253,9 @@ class MesNet:
         if not h.get("locator") and not h.get("located"):
             h["located"] = True  # a new station: our locator goes with the next transmission (once)
             self._last_locator = 0.0
-        if p["type"] == "M":
+        if p["type"] in ("M", "Q") and self._blocked(sender):
+            pass  # not shown, not answered
+        elif p["type"] == "M":
             self._message_in(p, sender, to, for_me, now)
         elif p["type"] == "A" and for_me:
             self._ack_in(p, sender, now)

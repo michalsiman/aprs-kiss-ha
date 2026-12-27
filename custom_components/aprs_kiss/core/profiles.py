@@ -9,16 +9,18 @@ active one in Config.profile. Nothing stored (a new installation): the one profi
 asked for (callsign and symbol). A profile without a name (from before names, or left empty) is named after
 its callsign, e.g. "OK1ABC-9".
 
-Each profile also has its own (OWN): the position comment; how it sends its position (`send`: nothing by
-itself, the beacon every few minutes, or the tracker – fixed interval or SmartBeaconing and how we move); the
-position format (plain, compressed, Mic-E with its status); and where the position comes from (`gps_source`:
-"manual", a fixed position typed in or picked on the map, or "gps"). Settings saved before start with what
-was in use then. Which GPS that is (Config.gps_type: the phone's, a USB module, gpsd) with its port, and the
-privacy settings stay one for all (Settings › My Location).
+Each profile also has its own (OWN): the position comment; where the position comes from (`gps_source`:
+"manual", a fixed position typed in or picked on the map, or "gps"); how it goes out with the tracker off
+(`send`: nothing by itself, or the beacon every few minutes) and while the tracker runs (`tracker_mode`: a fixed
+interval, or SmartBeaconing and how we move); whether switching to the profile starts the tracker
+(`tracker_start`); and the position format (plain, compressed, Mic-E with its status). Settings saved before
+start with what was in use then: `send` used to be "tracker" too, that is now "off" with `tracker_start`. Which
+GPS that is (Config.gps_type: the phone's, a USB module, gpsd) with its port, and the privacy settings stay one
+for all (Settings › My Location).
 
 The active profile's values are also in the plain settings (beacon_minutes, mic_e, gps_source, latitude, …),
 so the rest of the app does not need to know about profiles. Two are not stored in the profiles: whether the
-tracker runs right now (switching to a profile starts or stops it as its `send` says; the top bar's button
+tracker runs right now (switching to a profile starts or stops it as its `tracker_start` says; the top bar's button
 still does in between) and a Mic-E EMERGENCY, which stays on across a switch until it is ended.
 """
 
@@ -40,8 +42,8 @@ NAME_MAX = 20
 # what each profile has of its own besides the SSID and symbol (the tracker's interval when standing
 # still stays one for all): see the module's description
 OWN = ("comment", "send", "beacon_minutes", "tracker_mode", "tracker_minutes", "tracker_profile",
-       "pos_format", "mic_e_status", "gps_source", "latitude", "longitude")
-SENDS = ("off", "beacon", "tracker")  # nothing by itself, the beacon, the tracker
+       "tracker_start", "pos_format", "mic_e_status", "gps_source", "latitude", "longitude")
+SENDS = ("off", "beacon")  # with the tracker off: nothing by itself, the beacon
 TRACKER_MODES = ("fixed", "smart")
 FORMATS = ("plain", "compressed", "mic_e")
 STATUSES = tuple(k for k in MIC_E_STATUS if k != "emergency")  # EMERGENCY is for all profiles, never stored
@@ -89,7 +91,9 @@ def load(conf: Config) -> list[dict[str, Any]]:
             if isinstance(p.get("tracker_profile"), str) and p["tracker_profile"] in travel:
                 item["tracker_profile"] = p["tracker_profile"]
             if p.get("send") in SENDS:
-                item["send"] = p["send"]
+                item["send"], item["tracker_start"] = p["send"], p.get("tracker_start") is True
+            elif p.get("send") == "tracker":  # saved before: the tracker was one of its ways of sending
+                item["send"], item["tracker_start"] = "off", True
             if isinstance(p.get("beacon_minutes"), int) and not isinstance(p["beacon_minutes"], bool):
                 item["beacon_minutes"] = min(BEACON_MAX, max(BEACON_MIN, p["beacon_minutes"]))
             if p.get("pos_format") in FORMATS:
@@ -136,7 +140,7 @@ def _current(conf: Config) -> dict[str, Any]:
     beacon = int(conf.beacon_minutes or 0)
     status = conf.mic_e_status if conf.mic_e_status in STATUSES else "en_route"
     return {"comment": (conf.comment or "")[:COMMENT_MAX],
-            "send": "beacon" if beacon else "tracker" if conf.tracker_on else "off",
+            "send": "beacon" if beacon else "off", "tracker_start": bool(conf.tracker_on and not beacon),
             "beacon_minutes": min(BEACON_MAX, max(BEACON_MIN, beacon)) if beacon else BEACON_DEFAULT,
             "tracker_mode": conf.tracker_mode if conf.tracker_mode in TRACKER_MODES else "fixed",
             "tracker_minutes": min(60, max(1, int(conf.tracker_minutes or 2))),
@@ -203,15 +207,20 @@ def normalize(conf: Config) -> None:
 
 
 def switch(conf: Config, index: int) -> Config:
-    """A copy of the settings with another profile active: its way of sending starts (the tracker runs
-    or stops as it says); an EMERGENCY going on stays on."""
+    """A copy of the settings with another profile active: the tracker starts or stops as it says (starts);
+    an EMERGENCY going on stays on."""
     items = load(conf)
     if not 0 <= index < len(items):
         raise ValueError(index)
     new = replace(conf, profiles=dump(items), profile=index)
     normalize(new)
-    new.tracker_on = items[index].get("send") == "tracker"
+    new.tracker_on = starts(load(new)[index])
     return new
+
+
+def starts(p: dict[str, Any]) -> bool:
+    """Switching to this profile starts the tracker (which needs the GPS); otherwise it stops."""
+    return bool(p.get("tracker_start")) and p.get("gps_source") == "gps"
 
 
 def set_active(data: dict[str, Any], **changes: Any) -> dict[str, Any]:

@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.29.1] - 2026-12-27
+
+Pre-release: core synced with the app's 2.16.1 beta: blocked stations, a calmer detection of driving, the position in station profiles set apart for the tracker off and on – used by the app; Home Assistant's entities do not change.
+
 ## [0.29.0] - 2026-12-26
 
 Core synced with the app's stable 2.16.0: ADS-B aircraft (with a copy of the FAA's registry, 1.2 MB), tactical callsigns, SmartBeaconing travel types of your own and the offline maps list – used by the app; ADS-B stays off and Home Assistant's entities do not change.

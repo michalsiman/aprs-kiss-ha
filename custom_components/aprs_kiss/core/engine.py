@@ -198,7 +198,8 @@ class Engine:
         self.objects = objects_mod.Objects()  # our APRS objects, repeated with the bulletins' loop
         # MesNet chat (HAM Radio Control's digital mode) over the TNC: 1200 Bd FM or 300 Bd HF
         self.mesnet = mesnet.MesNet(lambda: self.me, self._mesnet_send, self._mesnet_locator, self._mesnet_changed,
-                                    lambda: int(self.config.mesnet_baud or 1200))
+                                    lambda: int(self.config.mesnet_baud or 1200),
+                                    lambda call: self.config.is_blocked(call))
         self.api: objects_api.ObjectsApi | None = None
         self.hearing = Hearing()  # who hears us: digipeaters and iGates that passed our packets on  # the objects' REST API (Settings › API)
         self._chat_recent: dict[str, float] = {}
@@ -647,6 +648,8 @@ class Engine:
             await self.send_tak_position()
 
     def _tak_chat_add(self, entry: dict[str, Any]) -> None:
+        if not entry.get("out") and self.config.is_blocked(entry.get("from")):
+            return
         self.tak_chat.append(entry)
         self._emit("tak", {"chat": entry})
 
@@ -1576,12 +1579,12 @@ class Engine:
 
     _tracker_waiting: str | None = None  # what the tracker waits for, as last logged
 
-    def _tracker_wait(self, reason: str | None) -> None:
+    def _tracker_wait(self, reason: str | None, detail: str = "") -> None:
         """The log (INFO) says when the tracker starts waiting for something, and when it stops: once per change,
-        not every tick."""
+        not every tick (detail: only logged, it may differ each time)."""
         if reason != self._tracker_waiting:
             if reason:
-                _LOGGER.info("Tracker waiting: %s", reason)
+                _LOGGER.info("Tracker waiting: %s%s", reason, detail)
             elif self._tracker_waiting:
                 _LOGGER.info("Tracker ready (no longer waiting: %s)", self._tracker_waiting)
             self._tracker_waiting = reason
@@ -1597,9 +1600,9 @@ class Engine:
             if not fix:
                 last = self.gps.fix if self.gps else None
                 age = f" (last fix {time.time() - last.time:.0f} s old)" if last and last.time else " (none yet)"
-                self._tracker_wait(f"a GPS fix{age}")
+                self._tracker_wait("a GPS fix", age)
             else:
-                self._tracker_wait(f"a way to send: transmitting off; {self.is_state()}")
+                self._tracker_wait("a way to send: transmitting off", f"; {self.is_state()}")
             return None  # waits for the GPS, or for transmitting to be switched on
         self._tracker_wait(None)
         self._tracker_settings()
@@ -1836,6 +1839,8 @@ class Engine:
     # ─── APRS messages ────────────────────────────────────────────────────
 
     def _on_message(self, message: dict[str, Any]) -> None:
+        if self.config.is_blocked(message["from"]):  # also through a relay (ANSRVR) and in a group
+            return
         if message.get("group"):  # to a message group (CQ, QST…): read in the group's conversation, nothing more
             item = {"direction": "in", "from": message["from"], "to": message["group"], "group": message["group"],
                     "text": message["text"], "time": message["received_at"], "msg_no": message.get("msg_no"),
@@ -1962,7 +1967,7 @@ class Engine:
 
     def _bulletin_in(self, packet: dict[str, Any], via: str) -> None:
         item = bln.from_packet(packet)
-        if not item or item["from"] == str(self.me).upper():
+        if not item or item["from"] == str(self.me).upper() or self.config.is_blocked(item["from"]):
             return
         if not self.config.nws_alerts and item.get("alert"):  # alerts off: an ordinary bulletin
             item = {k: v for k, v in item.items() if k not in ("alert", "key")}
@@ -2041,16 +2046,15 @@ class Engine:
         """The weather alerts to draw: those on the board (within its distance) that are warnings, watches or
         advisories (not a cancel, not a test), not ended, with areas we know the outline of. Each the board's
         entry; their areas' outlines are in nws_areas."""
-        if not self.config.nws_alerts or not self.nws_areas.loaded:
-            return []
         now = time.time() if now is None else now
-        out = []
-        for e in self.bulletins_shown(nws=True):
-            alert = e.get("alert") or {}
-            if (alert.get("level") in ("warn", "watch", "advisory") and not bln.ended(e, now)
-                    and any(self.nws_areas.rings(code) for code in alert.get("areas", ()))):
-                out.append(e)
-        return out
+        return [e for e in self.bulletins_shown(nws=True) if self.alert_drawable(e, now)]
+
+    def alert_drawable(self, e: dict[str, Any], now: float) -> bool:
+        """The map can draw this board entry: a weather alert in effect with areas we know the outline of."""
+        alert = e.get("alert") or {}
+        return bool(self.config.nws_alerts and self.nws_areas.loaded
+                    and alert.get("level") in ("warn", "watch", "advisory") and not bln.ended(e, now)
+                    and any(self.nws_areas.rings(code) for code in alert.get("areas", ())))
 
     def weather_alerts(self) -> int:
         """How many weather service alerts (NWS-…) are on the board."""
@@ -2781,7 +2785,8 @@ class Engine:
     def _aprsfi_merge(self, found: list[dict[str, Any]], everything: bool) -> int:
         # the OTA bot, #APRSThursday and queries have their own places, not the inbox
         found = [m for m in found if not ota.is_bot(aprsfi.party(m)) and not thursday.is_server(aprsfi.party(m))
-                 and not thursday.is_group_text(m["text"]) and not queries.directed(m["text"])]
+                 and not thursday.is_group_text(m["text"]) and not queries.directed(m["text"])
+                 and not (m["direction"] == "in" and self.config.is_blocked(m["from"]))]
         new = aprsfi.new_messages(self.messages, found, self.messages_deleted, self._same_window())
         first = not self.aprsfi_synced
         if everything:
@@ -2951,6 +2956,10 @@ class Engine:
                                "state": "waiting", "started": time.time(), "detail": ""})
 
         def ask(name: str, size: int, answer: Callable[[bool], None]) -> None:
+            if self.config.is_blocked(key):  # refused at once, nobody is asked
+                self._transfer_update(key, name=name, size=size)
+                answer(False)
+                return
             self._offers[key] = answer
             self._transfer_update(key, name=name, size=size, state="offered")
             self._emit("file_offer", {"remote": key, "name": name, "size": size})
@@ -3230,6 +3239,8 @@ class Engine:
         if not frame.info or frame.source == self.me or self.is_aprs(frame):
             return
         if frame.destination.call not in CHAT_DESTINATIONS and frame.destination != self.me:
+            return
+        if self.config.is_blocked(str(frame.source)):
             return
         now = time.time()
         key = f"{frame.source}|{frame.info!r}"
