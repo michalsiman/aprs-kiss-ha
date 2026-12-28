@@ -1437,10 +1437,16 @@ class Engine:
     _is_sent = 0  # our own lines handed to APRS-IS: the log says where a beacon went
 
     async def _send_own_to_is(self, info: str, dest: str | None = None) -> bool:
-        if not self.aprsis or not self.aprsis.verified:
+        if not self.aprsis:
             return False
         line = f"{self.me}>{dest or aprs_build.TOCALL},TCPIP*:{info}"
-        sent = await self.aprsis.send(line)
+        position = info.startswith(("!", "=", "/", "@", "`", "'"))  # plain, compressed or Mic-E
+        if not self.aprsis.verified:
+            if position:
+                self.aprsis.newer(line)
+            return False
+        # a position: once more if the connection turns out to be dead
+        sent = await self.aprsis.send(line, again=position)
         if sent:
             self._is_sent += 1
             self._monitor(f"[IS] {line}", outgoing=True)

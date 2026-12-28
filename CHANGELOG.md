@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.30.3] - 2026-12-29
+
+Pre-release: core synced with the app's 2.17.3 beta. With APRS-IS switched on, a connection that dies unnoticed is noticed after a minute instead of four, and the last position is sent once more if nothing shows that it got through. The entities do not change.
+
 ## [0.30.2] - 2026-12-28
 
 Pre-release: core synced with the app's 2.17.2 beta: measuring with two fingers on the app's map; nothing changes in Home Assistant.

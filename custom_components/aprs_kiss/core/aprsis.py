@@ -21,7 +21,9 @@ DEFAULT_SERVER = "euro.aprs2.net"
 DEFAULT_PORT = 14580
 RECONNECT_MIN = 5.0
 RECONNECT_MAX = 300.0
-KEEPALIVE = 120.0  # seconds without a line from the server before reconnecting is considered
+SILENCE = 60.0  # seconds without a line from the server: the connection is dead (a keepalive comes every 20 s or so)
+PROVEN = 5.0  # a line from the server this long after we sent something: the connection was still alive then
+AGAIN_WITHIN = 600.0  # a position lost with its connection goes out again if it is not older than this
 
 # Path elements that must not be gated from RF to the internet (APRS-IS iGate rules).
 NO_GATE = {"TCPIP", "TCPXX", "NOGATE", "RFONLY"}
@@ -133,6 +135,8 @@ class AprsIsClient:
         self.last_heard: float | None = None  # monotonic: the last line from the server, keepalives included
         self.lines_in = 0
         self.lines_out = 0
+        # our last position while nothing shows it got through: (the line, when it was made, when it last went out)
+        self._unproven: tuple[str, float, float] | None = None
 
     async def start(self) -> None:
         self._stop.clear()
@@ -188,10 +192,12 @@ class AprsIsClient:
                 _LOGGER.info("APRS-IS: connected to %s:%s, logging in", self.host, self.port)
                 delay = RECONNECT_MIN
                 while not self._stop.is_set():
-                    raw = await asyncio.wait_for(reader.readline(), KEEPALIVE * 2)
+                    raw = await asyncio.wait_for(reader.readline(), SILENCE)
                     if not raw:
                         raise ConnectionResetError("server closed the connection")
                     self.last_heard = time.monotonic()
+                    if self.verified and self._unproven and self.last_heard - self._unproven[2] >= PROVEN:
+                        self._unproven = None
                     line, garbled = decode_line(raw.rstrip(b"\r\n"))
                     if line.startswith("#"):
                         if "logresp" in line:
@@ -201,6 +207,7 @@ class AprsIsClient:
                             parts = line.split("server")
                             self.server_name = parts[-1].strip() if len(parts) > 1 else None
                             self._on_state(True)
+                            await self._send_again()
                         continue
                     self.lines_in += 1
                     try:
@@ -221,10 +228,37 @@ class AprsIsClient:
         with contextlib.suppress(asyncio.TimeoutError):
             await asyncio.wait_for(self._stop.wait(), timeout=seconds)
 
-    async def send(self, line: str) -> bool:
+    async def _send_again(self) -> None:
+        """Connected anew: our last position once more when it went into a connection that was dead already (a phone
+        moving from Wi-Fi to mobile data: writing to it still works, for minutes). The older ones are not worth it."""
+        if not self.verified or self._unproven is None:
+            return
+        line, made, _sent = self._unproven
+        age = time.monotonic() - made
+        if age > AGAIN_WITHIN:
+            self._unproven = None
+        elif await self.send(line):
+            self._unproven = (line, made, time.monotonic())
+            _LOGGER.info("APRS-IS: the last position (%.0f s old) sent again, the connection was lost after it", age)
+
+    def newer(self, line: str) -> None:
+        """A newer position that could not be sent here: if one waits to go out again, this one takes its place. An
+        iGate may have passed the newer one on from the radio, and the older after it would move us back."""
+        if self._unproven is not None:
+            self._unproven = (line, time.monotonic(), time.monotonic())
+
+    async def send(self, line: str, again: bool = False) -> bool:
+        """`again`: our position, to be sent once more should the connection turn out to be dead."""
         if self._writer is None or not self.verified:
             return False
-        self._writer.write((line + "\r\n").encode("utf-8", "replace"))
-        await self._writer.drain()
+        try:
+            self._writer.write((line + "\r\n").encode("utf-8", "replace"))
+            await self._writer.drain()
+        except OSError:
+            if again:
+                self.newer(line)
+            raise
         self.lines_out += 1
+        if again:
+            self._unproven = (line, time.monotonic(), time.monotonic())
         return True
