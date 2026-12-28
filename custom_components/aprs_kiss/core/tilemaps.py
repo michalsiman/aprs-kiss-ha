@@ -10,7 +10,8 @@ MapTiler, bought, …):
   and the same as a folder (what a 7z of tiles becomes once unpacked).
 
 The pictures can be PNG, JPEG or WebP. Vector tiles (vector MBTiles/PMTiles, Mapsforge .map) are not
-supported: they need a renderer the app does not have.
+supported: they need a renderer the app does not have. One kind of vector map it draws itself: Navit's map
+files (.bin, OpenStreetMap data; navitdraw).
 
 The map library loads tiles from an address, so a small web server on 127.0.0.1 hands them out; it
 only reads from the files and is reachable from this device only.
@@ -19,6 +20,7 @@ only reads from the files and is reachable from this device only.
 from __future__ import annotations
 
 import contextlib
+import errno
 import gzip
 import logging
 import math
@@ -30,13 +32,15 @@ import sqlite3
 import struct
 import subprocess
 import threading
+import time
 import zipfile
 import zlib
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import aprsdos
+from . import aprsdos, navitmap
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -49,9 +53,25 @@ MIME = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "webp": "
 class MapError(Exception):
     """A file that is not a map the app can show; the message says why (in English, for the log)."""
 
-    def __init__(self, code: str, detail: str = "") -> None:
+    def __init__(self, code: str, detail: str = "", temporary: bool = False) -> None:
         super().__init__(f"{code}: {detail}" if detail else code)
-        self.code = code  # "vector", "unknown", "empty", "no7z", "read"
+        self.code = code  # "vector", "unknown", "empty", "no7z", "missing", "read"
+        self.temporary = temporary  # the file may well open in a moment
+
+
+TEMPORARY = {errno.EMFILE, errno.ENFILE, errno.EAGAIN, errno.EINTR, errno.EBUSY, errno.ETIMEDOUT,
+             errno.EDEADLK}  # the last one: a file in iCloud that is still being fetched
+
+
+def read_error(err: Exception) -> MapError:
+    """What went wrong with reading a file, as a MapError."""
+    if isinstance(err, FileNotFoundError):
+        return MapError("missing", str(err))
+    # SQLite says only this when there are too many open files; that the file is there was seen before
+    temporary = (isinstance(err, OSError) and err.errno in TEMPORARY
+                 or isinstance(err, sqlite3.OperationalError)
+                 and any(text in str(err) for text in ("unable to open", "locked", "disk I/O")))
+    return MapError("read", str(err), temporary)
 
 
 def sniff(data: bytes) -> str | None:
@@ -73,13 +93,16 @@ class TileSource:
     max_zoom: int = 18
     bounds: tuple[float, float, float, float] | None = None  # west, south, east, north
     attribution: str = ""
+    stamp: tuple | None = None  # the file as it was when opened (file_stamp)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    drawn = False  # a street map the app draws itself: in the automatic order under the picture maps
 
     def tile(self, z: int, x: int, y: int) -> bytes | None:
         raise NotImplementedError
 
     def close(self) -> None:
-        pass
+        """Takes the lock where a file is kept open: a tile may be being read from it in another thread, and closing
+        an SQLite file under it crashes the whole app."""
 
     def describe(self) -> str:
         return f"{self.title()} ({self.details()})"
@@ -150,7 +173,8 @@ class MBTiles(TileSource):
         return bytes(row[0]) if row else None
 
     def close(self) -> None:
-        self.db.close()
+        with self._lock:
+            self.db.close()
 
 
 class SQLiteDB(TileSource):
@@ -194,7 +218,8 @@ class SQLiteDB(TileSource):
         return bytes(row[0]) if row else None
 
     def close(self) -> None:
-        self.db.close()
+        with self._lock:
+            self.db.close()
 
 
 def zxy_to_tileid(z: int, x: int, y: int) -> int:
@@ -320,7 +345,8 @@ class PMTiles(TileSource):
         return None
 
     def close(self) -> None:
-        self.file.close()
+        with self._lock:
+            self.file.close()
 
 
 _TILE_PATH = re.compile(r"(?:^|.*/)(\d{1,2})/(\d+)/(\d+)\.(png|jpe?g|webp)(?:\.tile)?$", re.IGNORECASE)
@@ -374,7 +400,8 @@ class ZipTiles(TileSource):
             return self.zip.read(name)
 
     def close(self) -> None:
-        self.zip.close()
+        with self._lock:
+            self.zip.close()
 
 
 class FolderTiles(TileSource):
@@ -414,12 +441,47 @@ def open_source(path: str | Path) -> TileSource:
                 return SQLiteDB(path)
             raise MapError("unknown", "SQLite without tiles")
         if head.startswith(b"PK"):
+            if navitmap.is_navit(path):
+                from .navitdraw import NavitTiles  # noqa: PLC0415 - it needs this module
+                return NavitTiles(path)
             return ZipTiles(path)
     except MapError:
         raise
     except (OSError, sqlite3.Error, zipfile.BadZipFile, struct.error, ValueError, IndexError) as err:
-        raise MapError("read", str(err)) from err
+        raise read_error(err) from err
     raise MapError("unknown", path.suffix)
+
+
+OPEN_AGAIN = (0.2, 0.5, 1.0)  # seconds before each new try
+
+
+def open_all(paths: list, open_one: Callable) -> list:
+    """For each path what open_one returns, or its MapError. The ones that failed for a reason that passes (too many
+    open files while the map asks for a screen of tiles, …) are tried again, up to about two seconds."""
+    def attempt(path):
+        try:
+            return open_one(path)
+        except MapError as err:
+            return err
+
+    results = [attempt(path) for path in paths]
+    for wait in OPEN_AGAIN:
+        again = [i for i, r in enumerate(results) if isinstance(r, MapError) and r.temporary]
+        if not again:
+            break
+        time.sleep(wait)
+        for i in again:
+            results[i] = attempt(paths[i])
+    return results
+
+
+def file_stamp(path: str | Path) -> tuple | None:
+    """Changes when the file is replaced or written to; None: it cannot be told."""
+    try:
+        st = Path(path).stat()
+    except OSError:
+        return None
+    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns
 
 
 # ─── importing: what is picked becomes one or more map paths ──────────────────
@@ -598,11 +660,13 @@ def draw_order(sources: list[TileSource], auto: bool = True) -> list[int]:
     """In which order the maps are drawn, bottom first (the last one on top). The list's order is the user's:
     the first map is the most wanted, drawn on top. auto: the most detailed map on top instead – the one with
     the deepest zoom, then the smaller area – so where a detailed map has tiles it shows, and around it or
-    zoomed out (each map is drawn only inside its bounds and from its least zoom) the broader one (issue #1)."""
+    zoomed out (each map is drawn only inside its bounds and from its least zoom) the broader one (issue #1).
+    A street map drawn by the app comes under them all: it reaches the deepest zoom everywhere and would hide a
+    topographic map chosen for a place."""
     by_user = list(range(len(sources)))[::-1]
     if not auto:
         return by_user
-    return sorted(by_user, key=lambda i: (sources[i].max_zoom, -_area(sources[i]), -i))
+    return sorted(by_user, key=lambda i: (not sources[i].drawn, sources[i].max_zoom, -_area(sources[i]), -i))
 
 
 OPEN_FILES = 4096
@@ -711,31 +775,49 @@ class TileServer:
                     key.data.handle_request()
 
     def set_maps(self, paths: list[str]) -> tuple[list[tuple[str, TileSource]], list[tuple[str, MapError]]]:
-        """Open these maps (closing the old ones); ([(url, source)], [(path, error)])."""
-        with self._lock:
-            old = list(self.sources.values())
-            self.sources.clear()
-            self._generation += 1
-            generation = self._generation
-        for source in old:
-            with contextlib.suppress(Exception):
-                source.close()
+        """Serve these maps; ([(url, source)], [(path, error)]). The ones open already stay open, at the same address
+        (unless the file has changed), only those no longer in the list are closed: a map that works is not put at
+        risk, nor loaded anew, because another one was added, removed or moved."""
         if not self._servers:
             self._start()
-        opened, failed = [], []
-        new_sources: dict[str, TileSource] = {}
-        for i, path in enumerate(paths):
-            try:
-                source = open_source(path)
-            except MapError as err:
-                failed.append((path, err))
-                continue
-            key = f"m{generation}x{i}"
-            new_sources[key] = source
-            opened.append((self._url(key), source))
         with self._lock:
-            self.sources.update(new_sources)
-        return opened, failed
+            old = dict(self.sources)
+        kept: dict[int, str] = {}  # place in the list -> key
+        free = {str(source.path): key for key, source in old.items()}
+        for i, path in enumerate(paths):
+            key = free.get(str(Path(path)))
+            if key is not None and old[key].stamp is not None and old[key].stamp == file_stamp(path):
+                kept[i] = key
+                del free[str(Path(path))]
+        gone = [key for key in old if key not in kept.values()]
+        with self._lock:
+            for key in gone:
+                self.sources.pop(key, None)
+            self._generation += 1
+            generation = self._generation
+        for key in gone:  # before the new ones are opened: their files are free again
+            with contextlib.suppress(Exception):
+                old[key].close()
+
+        def open_new(path: str) -> TileSource:
+            stamp = file_stamp(path)
+            source = open_source(path)
+            source.stamp = stamp
+            return source
+
+        new = [i for i in range(len(paths)) if i not in kept]
+        results = dict(zip(new, open_all([paths[i] for i in new], open_new), strict=True))
+        failed = [(paths[i], r) for i, r in results.items() if isinstance(r, MapError)]
+        sources = {}
+        for i in range(len(paths)):  # in the order of the list
+            if i in kept:
+                sources[kept[i]] = old[kept[i]]
+            elif not isinstance(results[i], MapError):
+                sources[f"m{generation}x{i}"] = results[i]
+        with self._lock:
+            self.sources.clear()
+            self.sources.update(sources)
+        return [(self._url(key), source) for key, source in sources.items()], failed
 
     def answers(self) -> bool:
         """Every port still takes connections."""

@@ -26,7 +26,7 @@ from homeassistant.components.http import HomeAssistantView
 from homeassistant.core import HomeAssistant
 
 from .const import DOMAIN
-from .core import tilemaps
+from .core import navitmap, tilemaps
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -153,6 +153,8 @@ class UploadView(HomeAssistantView):
             def place() -> list[str]:
                 part.rename(target)
                 try:
+                    if navitmap.is_navit(target):  # drawing it would hold many of Home Assistant's threads: the app only
+                        raise tilemaps.MapError("unknown", "a Navit map")
                     found = tilemaps.import_file(target, store.folder, keep_in_place=True)
                 except tilemaps.MapError:
                     target.unlink(missing_ok=True)

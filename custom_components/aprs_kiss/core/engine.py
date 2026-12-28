@@ -43,7 +43,7 @@ from . import objects as objects_mod
 from . import objects_api
 from .hearing import Hearing
 from .aprsis import AprsIsClient, gate_to_is, passcode, third_party
-from .ax25 import PF, U_DM, U_SABM, Address, Frame, frequency_command
+from .ax25 import PF, PID_NO_LAYER3, U_DM, U_SABM, Address, Frame, frequency_command
 from .bbs import BbsConfigError, BbsServer
 from . import digipeater, diskguard, netrom, packetlog, pirecover, tak, uvcore, yapp
 from .tracker import Tracker, course_speed, distance_m, load_types
@@ -199,7 +199,8 @@ class Engine:
         # MesNet chat (HAM Radio Control's digital mode) over the TNC: 1200 Bd FM or 300 Bd HF
         self.mesnet = mesnet.MesNet(lambda: self.me, self._mesnet_send, self._mesnet_locator, self._mesnet_changed,
                                     lambda: int(self.config.mesnet_baud or 1200),
-                                    lambda call: self.config.is_blocked(call))
+                                    lambda call: self.config.is_blocked(call),
+                                    lambda: self.config.via_path(self.config.chat_via) if self.config.mesnet_override else [])
         self.api: objects_api.ObjectsApi | None = None
         self.hearing = Hearing()  # who hears us: digipeaters and iGates that passed our packets on  # the objects' REST API (Settings › API)
         self._chat_recent: dict[str, float] = {}
@@ -3238,12 +3239,24 @@ class Engine:
         # Packet chat only: APRS packets never show up in the chat.
         if not frame.info or frame.source == self.me or self.is_aprs(frame):
             return
-        if frame.destination.call not in CHAT_DESTINATIONS and frame.destination != self.me:
+        mode = self.config.chat_rx
+        if mode == "direct":
+            if frame.destination != self.me:
+                return
+        elif mode == "custom":
+            if str(frame.destination) not in self.config.chat_rx_calls.split(","):
+                return
+        elif mode != "all" and frame.destination.call not in CHAT_DESTINATIONS and frame.destination != self.me:
+            return
+        if mode in ("all", "custom", "direct") and (
+            frame.pid != PID_NO_LAYER3 or any(b == 127 or (b < 32 and b not in (9, 10, 13)) for b in frame.info)
+            or not frame.info.strip()
+        ):
             return
         if self.config.is_blocked(str(frame.source)):
             return
         now = time.time()
-        key = f"{frame.source}|{frame.info!r}"
+        key = f"{frame.source}|{frame.destination}|{frame.info!r}"
         for k in [k for k, t in self._chat_recent.items() if now - t > CHAT_DUPLICATE_SECONDS]:
             del self._chat_recent[k]
         if key in self._chat_recent:
@@ -3253,8 +3266,10 @@ class Engine:
         prefix = f"{frame.source}: "
         if text.upper().startswith(prefix.upper()):
             text = text[len(prefix):]
-        self._chat_add({"time": now, "from": str(frame.source), "to": str(frame.destination),
-                        "text": text, "out": False})
+        entry = {"time": now, "from": str(frame.source), "to": str(frame.destination), "text": text, "out": False}
+        if mode == "all" and frame.destination.call not in CHAT_DESTINATIONS and frame.destination != self.me:
+            entry["quiet"] = True  # a node's beacon and the like: shown, without a sound or a notification
+        self._chat_add(entry)
 
     # ─── MesNet ───────────────────────────────────────────────────────────
 
@@ -3291,13 +3306,15 @@ class Engine:
         return "\n".join(out) + ("\n" if out else "")
 
     async def send_chat(self, text: str) -> None:
-        """Packet chat: just the text in a UI frame to CQ, direct (no digipeaters, nothing of APRS)."""
+        """Packet chat: just the text in UI frames to CQ, over the chosen digipeaters (config.chat_via) or direct;
+        nothing of APRS."""
         self._not_in_bbs_mode()
         text = text.strip()
         if not text:
             return
+        path = ",".join(map(str, self.config.via_path(self.config.chat_via)))
         for part in chat_parts(text):
-            await self.send_unproto("CQ", part)
+            await self.send_unproto("CQ", part, path)
         self._chat_add({"time": time.time(), "from": str(self.me), "to": "CQ", "text": text, "out": True})
 
     async def send_unproto(self, destination: str, text: str, path: str = "") -> None:

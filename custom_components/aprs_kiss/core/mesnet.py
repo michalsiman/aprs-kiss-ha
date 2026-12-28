@@ -134,7 +134,9 @@ class MesNet:
 
     def __init__(self, me: Callable[[], Address], send: Callable[[bytes], Awaitable[None]],
                  locator: Callable[[], str | None], on_change: Callable[[str, dict[str, Any]], None],
-                 baud: Callable[[], int] = lambda: 1200, blocked: Callable[[str], bool] = lambda _call: False) -> None:
+                 baud: Callable[[], int] = lambda: 1200, blocked: Callable[[str], bool] = lambda _call: False,
+                 via: Callable[[], list[Address]] = list) -> None:
+        self._via = via
         self._me, self._send, self._locator, self._on_change, self._baud = me, send, locator, on_change, baud
         self._blocked = blocked  # stations whose messages the user does not want
         self.messages: list[dict[str, Any]] = []
@@ -306,6 +308,8 @@ class MesNet:
     # ─── sending ────────────────────────────────────────────────────────
 
     def _path(self, to: str) -> list[Address]:
+        if path := self._via():
+            return path
         route = self.routes.get(base(to))
         if route and time.time() - route[1] < ROUTE_SECONDS:
             return [Address.parse(route[0].rstrip("*"))]
