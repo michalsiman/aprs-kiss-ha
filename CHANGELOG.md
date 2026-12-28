@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.30.1] - 2026-12-28
+
+Pre-release: core synced with the app's 2.17.1 beta: a gap between the lists in the app's Settings; nothing changes in Home Assistant.
+
 ## [0.30.0] - 2026-12-28
 
 Core synced with the app's stable 2.17.0, with the pre-releases 0.29.1 – 0.29.3 below: the packet chat over digipeaters, street maps from Navit's map files and blocked stations are used by the app only; Home Assistant's entities do not change.
