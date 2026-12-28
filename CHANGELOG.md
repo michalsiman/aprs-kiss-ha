@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.30.2] - 2026-12-28
+
+Pre-release: core synced with the app's 2.17.2 beta: measuring with two fingers on the app's map; nothing changes in Home Assistant.
+
 ## [0.30.1] - 2026-12-28
 
 Pre-release: core synced with the app's 2.17.1 beta: a gap between the lists in the app's Settings; nothing changes in Home Assistant.
