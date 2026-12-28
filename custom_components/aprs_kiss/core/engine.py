@@ -1232,6 +1232,7 @@ class Engine:
             "callsign": str(self.me) if self.config.configured else "",
             "tnc_connected": self.connection.connected,
             "tnc_off": not self.config.tnc_enabled,
+            "tnc_unsure": bool(getattr(self.connection, "unsure", False)),  # connected, but perhaps to no TNC
             "tnc_error": self.connection.last_error,
             "tnc_retry_in": getattr(self.connection, "retry_in", lambda: None)(),  # seconds to the next attempt, None while trying or up
             "tx_enabled": self.station.tx_enabled,

@@ -258,6 +258,13 @@ class KissConnection:
         if self._on_state:
             self._on_state(connected)
 
+    @property
+    def unsure(self) -> bool:
+        """Connected to a plain serial link over Bluetooth LE that has brought no packet yet: perhaps no TNC at all.
+        A UV-5R Mini with the SOFT TNC app has two names in the air, the radio's own (its remote control) and the
+        TNC's; on the first one the link is up and stays silent for ever."""
+        return self.connected and not self.frames_in and bool(getattr(self._writer, "plain_serial", False))
+
     async def _open(self) -> Streams:
         opener = TRANSPORTS.get(self._settings.kind)
         if opener is None:
@@ -359,6 +366,8 @@ class KissConnection:
             lines.append(f"State: connected for {now - (self.connected_since or now):.0f} s")
             lines.append(f"Received since then: {self.bytes_in} bytes, {self.frames_in} KISS frames")
             lines.append(f"Last byte: {ago(self.last_byte_at)}, last frame: {ago(self.last_frame_at)}")
+            if getattr(self._writer, "plain_serial", False):
+                lines.append("Service: a plain serial link (Nordic UART), not KISS over Bluetooth LE")
         else:
             again = self.retry_in(now)
             lines.append("State: not connected" + (f" ({self.last_error})" if self.last_error else "")

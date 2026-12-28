@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.29.3] - 2026-12-28
+
+Pre-release: core synced with the app's 2.16.3 beta: a Bluetooth LE serial link that may be no TNC is told apart – used by the app only; nothing changes in Home Assistant.
+
 ## [0.29.2] - 2026-12-28
 
 Pre-release: core synced with the app's 2.16.2 beta: the packet chat over digipeaters, the choice of what it shows and street maps drawn from Navit's map files (with the DejaVu Sans font, 0.7 MB) – used by the app only. In Home Assistant the chat works as before, a Navit map (.bin) cannot be uploaded, and the entities do not change.
