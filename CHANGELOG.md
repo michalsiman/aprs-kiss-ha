@@ -3,6 +3,10 @@
 From 2.17.4 on the integration has the same version as the [APRS & Packet app](https://github.com/michalsiman/aprs-kiss-app)
 whose core it carries, so numbers may be skipped here. 0.30.3 was the last one of its own.
 
+## [2.17.5] - 2026-12-29
+
+Pre-release: core synced with the app's 2.17.5 beta: a warning in the app when the phone gives only an approximate location; nothing changes in Home Assistant.
+
 ## [2.17.4] - 2026-12-29
 
 Pre-release: core synced with the app's 2.17.4 beta, and the version is now the app's (0.30.3 → 2.17.4). With the iGate passing messages from the internet to the radio, only stations heard by radio themselves count as local, not those relayed by another iGate. The entities do not change.
