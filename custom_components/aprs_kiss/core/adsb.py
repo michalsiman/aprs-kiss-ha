@@ -1,4 +1,4 @@
-"""ADS-B aircraft for the map: from the user's own receiver or from airplanes.live. Shown only, never sent.
+"""ADS-B aircraft for the map: from the user's own receiver or from the internet. Shown only, never sent.
 
 Nothing here touches APRS: the aircraft are kept apart from the stations heard, are never transmitted, never
 gated to APRS-IS and never put in the station list. The map draws them in a layer of their own.
@@ -6,6 +6,8 @@ gated to APRS-IS and never put in the station list. The map draws them in a laye
 Sources (Settings › ADS-B aircraft):
   * the user's own receiver: readsb, dump1090-fa, tar1090, PiAware, the feeder images – the aircraft.json they
     serve over HTTP (http://<host>/tar1090/data/aircraft.json, /skyaware/data/…, /data/…);
+  * adsb.fi's open data (https://github.com/adsbfi/opendata): no key and no account; personal, non-commercial use, at
+    most one request a second, and adsb.fi named with a link to its home page wherever its data are shown.
   * airplanes.live (https://airplanes.live/api-docs/): with the user's own API key (sent in the X-API-Key
     header, never in an address, an error or a log); its terms allow personal, non-commercial use. Aircraft
     within a radius (at most 250 NM) of a point. We ask every few seconds, and only while the map is on screen.
@@ -13,7 +15,7 @@ Sources (Settings › ADS-B aircraft):
     the user's own key (x-rapidapi-key): about $10 a month for 10,000 requests, personal non-commercial use.
   (The OpenSky Network is left out on purpose: its terms want a written licence for its REST API in any live
   product.)
-All three answer in the same JSON (readsb's): hex, flight, r, t, lat, lon,
+All of them answer in the same JSON (readsb's): hex, flight, r, t, lat, lon,
 alt_baro, gs, track, squawk, emergency, …
 """
 
@@ -34,26 +36,30 @@ from typing import Any
 
 from . import faa
 
-SOURCES = ("off", "local", "airplanes_live", "adsbexchange")
-ONLINE = ("airplanes_live", "adsbexchange")
-SITES = {"airplanes_live": "airplanes.live", "adsbexchange": "ADS-B Exchange"}
+SOURCES = ("off", "local", "adsb_fi", "airplanes_live", "adsbexchange")
+ONLINE = ("adsb_fi", "airplanes_live", "adsbexchange")
+SITES = {"adsb_fi": "adsb.fi", "airplanes_live": "airplanes.live", "adsbexchange": "ADS-B Exchange"}
+HOMES = {"adsb_fi": "https://adsb.fi/", "airplanes_live": "https://airplanes.live/",
+         "adsbexchange": "https://www.adsbexchange.com/"}  # linked where the data are credited (adsb.fi asks for it)
+ADSB_FI = "https://opendata.adsb.fi/api/v3/lat/{lat:.4f}/lon/{lon:.4f}/dist/{nm}"
+ADSB_FI_TERMS = "https://github.com/adsbfi/opendata#terms"  # personal, non-commercial use; one request a second
 AIRPLANES_LIVE = "https://api.airplanes.live/v2/point/{lat:.4f}/{lon:.4f}/{nm}"
 AIRPLANES_LIVE_DOCS = "https://airplanes.live/api-docs/"  # the API and its key (X-API-Key)
 AIRPLANES_LIVE_TERMS = "https://airplanes.live/terms-of-use/"  # personal, non-commercial use
 TRACK_URL = "https://globe.airplanes.live/?icao={hex}"  # where a tapped aircraft is shown in full
-TRACK_URLS = {"adsbexchange": "https://globe.adsbexchange.com/?icao={hex}"}
+TRACK_URLS = {"adsb_fi": "https://globe.adsb.fi/?icao={hex}", "adsbexchange": "https://globe.adsbexchange.com/?icao={hex}"}
 ADSBX_HOST = "adsbexchange-com1.p.rapidapi.com"
 ADSBX = "https://" + ADSBX_HOST + "/v2/lat/{lat:.4f}/lon/{lon:.4f}/dist/{nm}/"
 ADSBX_DOCS = "https://rapidapi.com/adsbx/api/adsbexchange-com1"
 ADSBX_TERMS = ADSBX_DOCS  # its terms are on the RapidAPI listing: personal, non-commercial use
-MAX_NM = 250  # the largest radius airplanes.live and ADS-B Exchange take
+MAX_NM = 250  # the largest radius the online services take
 RADIUS_CHOICES_KM = (25, 50, 100, 200, 400)
 # where the usual receiver programs serve the file, tried in this order when only a host is given
 LOCAL_PATHS = ("/tar1090/data/aircraft.json", "/skyaware/data/aircraft.json", "/dump1090-fa/data/aircraft.json",
                "/dump1090/data/aircraft.json", "/data/aircraft.json",
                "/data.json")  # the original dump1090 (antirez's; EmComm Tools runs it on port 1090)
 LOCAL_SECONDS = 2.0  # how often the own receiver is asked (it writes the file every second)
-ONLINE_SECONDS = 5.0  # airplanes.live: well under its one request a second
+ONLINE_SECONDS = 5.0  # adsb.fi, airplanes.live: well under their one request a second
 ADSBX_SECONDS = 10.0  # ADS-B Exchange: 10,000 requests a month are about 28 hours of map at this pace
 MAX_HOLD_SECONDS = 3600  # told to wait (429): at most this long before trying again
 IDLE_SECONDS = 20.0  # nobody looked at the map for this long: asking stops
@@ -235,6 +241,11 @@ def online_radius_nm(km: float) -> int:
     return max(1, min(MAX_NM, round(km / 1.852)))
 
 
+def fetch_adsbfi(lat: float, lon: float, radius_km: float, user_agent: str) -> Any:
+    """Aircraft within the radius of the point, from adsb.fi's open data: no key."""
+    return _get(ADSB_FI.format(lat=lat, lon=lon, nm=online_radius_nm(radius_km)), user_agent)
+
+
 def fetch_online(lat: float, lon: float, radius_km: float, user_agent: str, key: str) -> Any:
     """Aircraft within the radius of the point, from airplanes.live, with the user's API key."""
     if not key:
@@ -262,7 +273,7 @@ def _num(value: Any) -> float | None:
 
 def parse(payload: Any, now: float) -> list[dict[str, Any]]:
     """The aircraft with a position in a receiver's aircraft.json, the original dump1090's data.json, or an
-    airplanes.live / ADS-B Exchange answer."""
+    adsb.fi / airplanes.live / ADS-B Exchange answer."""
     if isinstance(payload, list):  # the original dump1090 (antirez's): a bare list, its own field names
         return _dump1090(payload, now)
     if not isinstance(payload, dict):

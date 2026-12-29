@@ -22,7 +22,7 @@ from .ax25 import Address
 _LOGGER = logging.getLogger(__name__)
 
 APP_NAME = "aprs-kiss"
-VERSION = "2.17.5"
+VERSION = "2.18.0"
 # A beta (a pre-release on GitHub, tag vX.Y.Z-beta): betas take the next patch numbers (1.0.1, 1.0.2 …),
 # the next stable release a higher minor one (1.1.0), so updating always goes up.
 BETA = False
@@ -212,7 +212,7 @@ class Config:
     # installed draws its usual marker of the CoT type (ATAK's IconsMapAdapter falls back to it)
     tak_net_in: bool = False  # show TAK users heard on the network (multicast 239.2.3.1:6969) on the map
     # ADS-B aircraft on the map (aprs_kiss_core/adsb.py): shown only, never sent, never in the station list
-    adsb_source: str = "off"  # "off", "local" (own receiver: readsb, dump1090…), "airplanes_live", "adsbexchange"
+    adsb_source: str = "off"  # "off", "local" (own receiver: readsb, dump1090…), or one of adsb.ONLINE
     adsb_receiver: str = ""  # the own receiver's address (host, host:port or the aircraft.json URL;
     # http://user:password@host/… for one behind a password, so a secret too: never shown or logged)
     adsb_radius_km: int = 100  # online sources: aircraft within this distance of the map's middle

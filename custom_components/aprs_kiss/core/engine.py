@@ -1174,6 +1174,8 @@ class Engine:
                 if source == "local":
                     payload, self.adsb.local_url = await asyncio.to_thread(
                         adsb.fetch_local, conf.adsb_receiver, agent, self.adsb.local_url)
+                elif source == "adsb_fi":
+                    payload = await asyncio.to_thread(adsb.fetch_adsbfi, lat, lon, conf.adsb_radius_km, agent)
                 elif source == "adsbexchange":
                     payload = await asyncio.to_thread(adsb.fetch_adsbx, lat, lon, conf.adsb_radius_km, agent,
                                                       conf.adsb_adsbx_key)
