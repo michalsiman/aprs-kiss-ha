@@ -111,6 +111,8 @@ class Station:
         # who hears us (set by the engine): one of ours went out by radio; one of ours came back from the air
         self.on_own_sent: Callable[[str], None] | None = None
         self.on_own_heard: Callable[[str, list[str]], None] | None = None
+        # another station's object or item: (its name, the station, killed) – ours of that name stops
+        self.on_object: Callable[[str, str, bool], None] | None = None
         # a station's packet noted (set by the engine): (its entry, "rf"/"is", when it was heard before or None)
         self.on_acked: Callable[[OutgoingMessage], None] | None = None  # our message acknowledged
         self.ascii_messages = False  # messages (":…" packets) sent without accents
@@ -231,6 +233,8 @@ class Station:
         owner = None
         if packet.get("format") in ("object", "item") and (packet.get("object_name") or "").strip():
             owner, call = call, packet["object_name"].strip()
+            if self.on_object and not packet.get("garbled") and owner.strip().upper() != str(self.me):
+                self.on_object(call, owner, packet.get("alive") is False)
             if packet.get("alive") is False:
                 self.heard.pop(call, None)
                 return
@@ -264,6 +268,8 @@ class Station:
                 entry["gated_by"] = packet["gated_by"]  # heard only as relayed by this iGate
             else:
                 entry.pop("gated_by", None)
+                if not owner:
+                    entry["last_own_rf"] = now  # its own transmission, directly or over digipeaters
         if not owner:  # an object: the device is its owner's, not the place's
             device = deviceid.from_raw(packet.get("raw") or "")
             if device:

@@ -9,6 +9,8 @@ one is sent a few times more so that the stations which missed the first copy dr
 goes out as killed the same way, but stays in our list with all it says, to be switched on again.
 An area object (APRS12c ch. 11, aprs_kiss_core.area) has the symbol '\\l' and its shape right after it:
   ;NAME_____*DDHHMMzDDMM.mmN\\DDDMM.mmEl710/310Comment
+Any station may take an object over by sending the same name (APRS12c ch. 11): ours then stops, quietly – a kill
+would take the other station's off the maps too – and stays in our list, switched off, with who has it now.
 An object may have dates: it goes out only from `start` and is switched off by itself at `until` (both optional).
 """
 
@@ -219,6 +221,8 @@ class Objects:
         entry.pop("retract", None)
         entry.pop("fails", None)
         entry.pop("ended", None)
+        entry.pop("taken_kill", None)
+        entry.pop("taken_by", None)  # on again: we take it back, the other station is the one to stop
         if not on and not entry.get("on_air"):
             entry["next"] = None  # never went out (its start still to come): nothing to take off the maps
         return entry
@@ -227,6 +231,35 @@ class Objects:
         """Switched on, its start still to come."""
         now = time.time() if now is None else now
         return not entry.get("off") and bool(entry.get("start")) and entry["start"] > now
+
+    def take_over(self, name: str, by: str, killed: bool = False) -> dict[str, Any] | None:
+        """Another station sent an object of this name, live or killed: ours stops, its kill copies too (after a
+        kill nobody has it, and `taken_kill` says so). Returns ours when that
+        changed it; None: no such one, quiet already, or not on the air yet (then ours is the one to take over)."""
+        entry = next((e for e in self.items if e["name"] == name), None)
+        if entry is None or entry.get("next") is None:
+            return None
+        gone = entry.get("killed") or entry.get("off") or entry.get("retract")
+        if not gone and not entry.get("on_air"):
+            return None
+        entry.update(off=True, next=None, on_air=False, step=0, taken_by=by,
+                     taken_kill=killed)  # sent() sees it if a copy is going out
+        entry.pop("retract", None)
+        entry.pop("fails", None)
+        if entry.get("killed"):
+            self.forget(name)
+        return entry
+
+    def holder(self, name: str, by: str, killed: bool) -> dict[str, Any] | None:
+        """Ours, stopped by another station before: who sent that name last, and whether as killed. Returns ours
+        when that is news."""
+        entry = self.get(name)
+        if entry is None or not entry.get("taken_by"):
+            return None
+        if (entry["taken_by"], bool(entry.get("taken_kill"))) == (by, killed):
+            return None
+        entry.update(taken_by=by, taken_kill=killed)
+        return entry
 
     def expire(self, now: float) -> list[dict[str, Any]]:
         """Ours past their end: switched off (going out as killed, then quiet). Returns them."""
@@ -260,6 +293,8 @@ class Objects:
         """One copy went out: when the next one is due (a killed object's last copy: forgotten)."""
         entry["sent"] += 1
         entry["last_sent"] = now
+        if entry.get("taken_by"):
+            return  # taken over while this copy was going out: it was the last
         gone = entry.get("killed") or entry.get("off") or entry.get("retract")
         entry["on_air"] = not gone
         step = entry.get("step", 0)
@@ -280,6 +315,8 @@ class Objects:
     def failed(self, entry: dict[str, Any], now: float) -> None:
         """Not sent (transmitting off, the internet down): tried again in a minute. A killed one is given up
         after half an hour of that (it stays on other maps only until they drop old objects)."""
+        if entry.get("taken_by"):
+            return
         entry["next"] = now + 60
         if entry.get("killed") or entry.get("off"):
             entry["fails"] = entry.get("fails", 0) + 1

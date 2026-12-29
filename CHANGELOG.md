@@ -1,5 +1,12 @@
 # Changelog
 
+From 2.17.4 on the integration has the same version as the [APRS & Packet app](https://github.com/michalsiman/aprs-kiss-app)
+whose core it carries, so numbers may be skipped here. 0.30.3 was the last one of its own.
+
+## [2.17.4] - 2026-12-29
+
+Pre-release: core synced with the app's 2.17.4 beta, and the version is now the app's (0.30.3 → 2.17.4). With the iGate passing messages from the internet to the radio, only stations heard by radio themselves count as local, not those relayed by another iGate. The entities do not change.
+
 ## [0.30.3] - 2026-12-29
 
 Pre-release: core synced with the app's 2.17.3 beta. With APRS-IS switched on, a connection that dies unnoticed is noticed after a minute instead of four, and the last position is sent once more if nothing shows that it got through. The entities do not change.

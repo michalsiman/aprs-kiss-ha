@@ -6,6 +6,7 @@ Run: python3 -m unittest discover -s tests -t .
 import asyncio
 import importlib
 import importlib.util
+import json
 import pathlib
 import sys
 import types
@@ -33,6 +34,13 @@ ax25 = _load("ax25")
 aprs = _load("aprs")
 session = _load("session")
 station = _load("station")
+
+
+class VersionTest(unittest.TestCase):
+    def test_the_version_is_the_apps(self):
+        """The manifest says the version of the app whose core is here (tools/sync_core.py writes it)."""
+        manifest = json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["version"], _load("config").VERSION)
 
 
 class KissTest(unittest.TestCase):

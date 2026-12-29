@@ -6,11 +6,15 @@ GPS, #APRSThursday, offline maps. It lives in the app's repository (src/aprs_kis
 here unchanged into custom_components/aprs_kiss/core; never edit the copy, change the app and run:
 
     python3 tools/sync_core.py [path/to/aprs-kiss-app]
+
+The integration has the version of the app whose core it carries: the manifest gets it here, const.py reads it from
+the core. The release has the app's tag too (v2.17.4-beta, v2.18.0).
 """
 
 from __future__ import annotations
 
 import json
+import re
 import runpy
 import shutil
 import sys
@@ -45,6 +49,11 @@ def main() -> None:
         f"export const UNKNOWN = {json.dumps(sym['UNKNOWN'], ensure_ascii=False)};\n", encoding="utf-8")
     shutil.copy2(ui / "offline" / "world.json", FRONTEND / "world.json")
     print("frontend: symbols.js, world.json")
+    version = re.search(r'^VERSION = "([^"]+)"', (TARGET / "config.py").read_text(encoding="utf-8"), re.M)[1]
+    manifest = HERE / "custom_components" / "aprs_kiss" / "manifest.json"
+    manifest.write_text(re.sub(r'("version": )"[^"]*"', rf'\1"{version}"', manifest.read_text(encoding="utf-8")),
+                        encoding="utf-8")
+    print(f"version: {version}")
 
 
 if __name__ == "__main__":

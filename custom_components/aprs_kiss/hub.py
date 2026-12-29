@@ -18,8 +18,8 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.storage import Store
 
-from .const import DOMAIN, EVENT_MESSAGE, EVENT_PACKET, EVENT_TERMINAL, SIGNAL_UPDATE, VERSION
-from .core.config import Config, save_state
+from .const import DOMAIN, EVENT_MESSAGE, EVENT_PACKET, EVENT_TERMINAL, SIGNAL_UPDATE
+from .core.config import VERSION, Config, save_state  # the version is the app's whose core this is
 from .core.engine import Engine
 
 _LOGGER = logging.getLogger(__name__)
