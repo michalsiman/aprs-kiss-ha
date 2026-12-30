@@ -3,6 +3,10 @@
 From 2.17.4 on the integration has the same version as the [APRS & Packet app](https://github.com/michalsiman/aprs-kiss-app)
 whose core it carries, so numbers may be skipped here. 0.30.3 was the last one of its own.
 
+## [2.18.1] - 2026-12-30
+
+Pre-release: core synced with the app's 2.18.1 beta: zoom of the map by speed and smooth movement of the map while the tracker runs, used by the app only; nothing changes in Home Assistant.
+
 ## [2.18.0] - 2026-12-29
 
 Core synced with the app's stable 2.18.0, with the pre-releases 0.30.1 – 0.30.3, 2.17.4 and 2.17.5 below. New since 0.30.0 in Home Assistant: a connection to APRS-IS that dies unnoticed is noticed after a minute instead of four and the last position is sent once more; with the iGate passing messages to the radio, only stations heard by radio themselves count as local. The version is now the app's. The entities do not change.
