@@ -3,6 +3,10 @@
 From 2.17.4 on the integration has the same version as the [APRS & Packet app](https://github.com/michalsiman/aprs-kiss-app)
 whose core it carries, so numbers may be skipped here. 0.30.3 was the last one of its own.
 
+## [2.18.2] - 2026-12-30
+
+Pre-release: core synced with the app's 2.18.2 beta: no freeze over a full map and aircraft only in a circle around you, both in the app only; nothing changes in Home Assistant.
+
 ## [2.18.1] - 2026-12-30
 
 Pre-release: core synced with the app's 2.18.1 beta: zoom of the map by speed and smooth movement of the map while the tracker runs, used by the app only; nothing changes in Home Assistant.

@@ -1112,6 +1112,12 @@ class Engine:
             self._tasks.add(self._adsb_task)
             self._adsb_task.add_done_callback(self._tasks.discard)
 
+    def adsb_middle(self) -> tuple[float, float]:
+        """The middle of the circle an online source is asked about: where we are, or the middle of the map (Settings;
+        or while we don't know where we are)."""
+        here = self.my_position() if self.config.adsb_near_me else None
+        return here or self.adsb.wanted_where or self.my_position() or (0.0, 0.0)
+
     def adsb_check(self) -> None:
         """Settings is on screen: ask the chosen source as the map would (around the map's last middle, else where
         we are), so its state shows there while it is being set up."""
@@ -1170,7 +1176,7 @@ class Engine:
             if self.adsb_status()["connecting"]:
                 self._emit("adsb")  # shown while the answer is awaited (up to adsb.TIMEOUT)
             try:
-                lat, lon = self.adsb.wanted_where or self.my_position() or (0.0, 0.0)
+                lat, lon = self.adsb_middle()
                 if source == "local":
                     payload, self.adsb.local_url = await asyncio.to_thread(
                         adsb.fetch_local, conf.adsb_receiver, agent, self.adsb.local_url)
@@ -1186,6 +1192,9 @@ class Engine:
                 found = adsb.parse(payload, now)
                 if conf.adsb_source == source:  # not changed while asking
                     self.adsb.update(found, now)
+                    if source in adsb.ONLINE:
+                        self.adsb.keep_within(lat, lon, conf.adsb_radius_km)
+                        found = [ac for ac in found if ac["hex"] in self.adsb.aircraft]
                     self._adsb_monitor(found)
                 failures = 0
             except adsb.AdsbError as err:

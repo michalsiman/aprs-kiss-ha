@@ -22,7 +22,7 @@ from .ax25 import Address
 _LOGGER = logging.getLogger(__name__)
 
 APP_NAME = "aprs-kiss"
-VERSION = "2.18.1"
+VERSION = "2.18.2"
 # A beta (a pre-release on GitHub, tag vX.Y.Z-beta): betas take the next patch numbers (1.0.1, 1.0.2 …),
 # the next stable release a higher minor one (1.1.0), so updating always goes up.
 BETA = False
@@ -219,7 +219,8 @@ class Config:
     adsb_source: str = "off"  # "off", "local" (own receiver: readsb, dump1090…), or one of adsb.ONLINE
     adsb_receiver: str = ""  # the own receiver's address (host, host:port or the aircraft.json URL;
     # http://user:password@host/… for one behind a password, so a secret too: never shown or logged)
-    adsb_radius_km: int = 100  # online sources: aircraft within this distance of the map's middle
+    adsb_radius_km: int = 100  # online sources: aircraft within this distance…
+    adsb_near_me: bool = True  # …of where we are; False: of the map's middle, wherever it looks
     adsb_key: str = ""  # airplanes.live: the user's own API key (its X-API-Key header)
     adsb_adsbx_key: str = ""  # ADS-B Exchange: the user's own RapidAPI key (x-rapidapi-key)
     map_adsb: bool = True  # the map menu's "Aircraft (ADS-B)": drawn when a source is chosen

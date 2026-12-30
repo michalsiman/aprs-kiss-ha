@@ -560,6 +560,11 @@ class Aircraft:
         self.updated = now
         self.error = ""
 
+    def keep_within(self, lat: float, lon: float, km: float) -> None:
+        """Only those in this circle stay: the ones flown out of it, or left behind as its middle moved, go at once."""
+        for key in [k for k, ac in self.aircraft.items() if distance_km(lat, lon, ac["lat"], ac["lon"]) > km]:
+            del self.aircraft[key]
+
     def expire(self, now: float) -> None:
         for key in [k for k, ac in self.aircraft.items() if now - ac["time"] > DROP_SECONDS]:
             del self.aircraft[key]
