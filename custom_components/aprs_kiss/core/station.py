@@ -510,6 +510,11 @@ class Station:
             self._tx_times.popleft()
         return len(self._tx_times) >= MAX_TX_PER_10_MIN
 
+    def limit_wait(self) -> int:
+        """Seconds until the transmit limit lets the next frame out; 0: it does now."""
+        now = time.monotonic()
+        return max(1, round(self._tx_times[0] + 600 - now)) if self._limit_reached(now) else 0
+
     def _check_limit(self, now: float) -> None:
         if self._limit_reached(now):
             raise TransmitRefused(f"Transmit limit reached ({MAX_TX_PER_10_MIN} frames per 10 minutes)", "limit")

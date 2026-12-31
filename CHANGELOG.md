@@ -3,6 +3,10 @@
 From 2.17.4 on the integration has the same version as the [APRS & Packet app](https://github.com/michalsiman/aprs-kiss-app)
 whose core it carries, so numbers may be skipped here. 0.30.3 was the last one of its own.
 
+## [2.18.4] - 2026-12-31
+
+Pre-release: core synced with the app's 2.18.4 beta. Its fixes are in the app's own screens; nothing changes in Home Assistant.
+
 ## [2.18.3] - 2026-12-31
 
 Pre-release: core synced with the app's 2.18.3 beta. New in Home Assistant:
