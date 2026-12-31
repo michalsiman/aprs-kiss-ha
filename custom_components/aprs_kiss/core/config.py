@@ -22,7 +22,7 @@ from .ax25 import Address
 _LOGGER = logging.getLogger(__name__)
 
 APP_NAME = "aprs-kiss"
-VERSION = "2.18.2"
+VERSION = "2.18.3"
 # A beta (a pre-release on GitHub, tag vX.Y.Z-beta): betas take the next patch numbers (1.0.1, 1.0.2 …),
 # the next stable release a higher minor one (1.1.0), so updating always goes up.
 BETA = False
@@ -177,6 +177,7 @@ class Config:
     map_digi_cover: bool = False  # map: each digipeater's reach, lines to the stations it repeated first
     map_packet_ways: bool = False  # map: a packet heard through digipeaters draws its way for a few seconds
     map_spread: bool = True  # zoomed in (500 m): markers that would cover each other spread out, a grey line to the place
+    map_ambiguity: bool = True  # a circle round a position sent less exact on purpose (APRS12c ch. 6)
     map_wx_shapes: bool = True  # weather warnings' areas (multiline objects) drawn on the map
     nws_alerts: bool = True  # the US weather service's alerts (NWS-WARN …): judged and drawn by their areas
     alert_opacity: int = 15  # how strongly warning areas are filled on the map (per cent, 0–60)
@@ -219,7 +220,7 @@ class Config:
     adsb_source: str = "off"  # "off", "local" (own receiver: readsb, dump1090…), or one of adsb.ONLINE
     adsb_receiver: str = ""  # the own receiver's address (host, host:port or the aircraft.json URL;
     # http://user:password@host/… for one behind a password, so a secret too: never shown or logged)
-    adsb_radius_km: int = 100  # online sources: aircraft within this distance…
+    adsb_radius_km: float = 100.0  # online sources: aircraft within this distance…
     adsb_near_me: bool = True  # …of where we are; False: of the map's middle, wherever it looks
     adsb_key: str = ""  # airplanes.live: the user's own API key (its X-API-Key header)
     adsb_adsbx_key: str = ""  # ADS-B Exchange: the user's own RapidAPI key (x-rapidapi-key)
@@ -246,6 +247,8 @@ class Config:
     sound_messages: bool = True  # a sound for a new APRS message
     sound_acked: bool = True  # … when our message is acknowledged
     msg_retries: str = "30, 60, 120, 240"  # seconds between a message's tries until it is acknowledged
+    msg_retry_heard: bool = False  # after the last of them: once more whenever the station is heard
+    msg_retry_heard_minutes: int = 120  # … for this long; 0: with no limit
     message_ascii: bool = False  # send messages without accents (radios that show only ASCII)
     # Message Groups (APRS 1.2 ch. 14): addressees read besides our own callsign; never acknowledged. None unless
     # chosen: over APRS-IS they come from the whole world
@@ -337,6 +340,10 @@ class Config:
         if not 1 <= int(self.api_port or 0) <= 65535:
             self.api_port = 8765
         self.backup_keep = max(0, int(self.backup_keep or 0))
+        try:
+            self.msg_retry_heard_minutes = max(0, min(1440, int(self.msg_retry_heard_minutes)))
+        except (TypeError, ValueError):
+            self.msg_retry_heard_minutes = 120
         self.message_groups = ", ".join(self.groups())
         self.blocked_calls = ", ".join(self.blocked())
         if self.mic_e_status == "emergency" and is_placeholder_call(self.callsign):
@@ -403,7 +410,7 @@ class Config:
         self.radar_opacity = min(90, max(10, int(self.radar_opacity if self.radar_opacity is not None else 35)))
         if self.adsb_source not in adsb.SOURCES:
             self.adsb_source = "off"
-        self.adsb_radius_km = min(460, max(10, int(self.adsb_radius_km or 100)))
+        self.adsb_radius_km = min(460.0, max(float(adsb.MIN_RADIUS_KM), float(self.adsb_radius_km or 100)))
         self.adsb_receiver = (self.adsb_receiver or "").strip()
         self.adsb_key = str(self.adsb_key or "").strip()
         self.adsb_adsbx_key = str(self.adsb_adsbx_key or "").strip()

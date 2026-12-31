@@ -3,6 +3,15 @@
 From 2.17.4 on the integration has the same version as the [APRS & Packet app](https://github.com/michalsiman/aprs-kiss-app)
 whose core it carries, so numbers may be skipped here. 0.30.3 was the last one of its own.
 
+## [2.18.3] - 2026-12-31
+
+Pre-release: core synced with the app's 2.18.3 beta. New in Home Assistant:
+
+- **Messages to one station go one at a time**: while an earlier one waits for its acknowledgement, the next one waits for its turn (up to 11½ minutes with the default retries). Messages to other stations do not wait.
+- **A message that cannot go out waits** (transmitting off, nothing connected) and goes once it can, instead of using up its tries.
+- **Three more APRS queries are answered** when answering is on: ?APRSO, ?APRSM and ?APRSH.
+- Positions rounded off in the latitude only are read.
+
 ## [2.18.2] - 2026-12-30
 
 Pre-release: core synced with the app's 2.18.2 beta: no freeze over a full map and aircraft only in a circle around you, both in the app only; nothing changes in Home Assistant.

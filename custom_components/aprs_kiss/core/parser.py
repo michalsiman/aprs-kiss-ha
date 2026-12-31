@@ -23,6 +23,9 @@ def parse(tnc2: str) -> dict[str, Any]:
     try:
         packet = aprslib.parse(tnc2)
     except (ParseError, UnknownFormat) as err:
+        even = _longitude_as_latitude(tnc2)
+        if even:
+            return parse(even)
         packet = _item(tnc2)
         if packet is None:
             src, _, rest = tnc2.partition(">")
@@ -39,6 +42,24 @@ def parse(tnc2: str) -> dict[str, Any]:
         _mic_e_comment(out["thirdparty"], str(inner.get("raw", "")).partition(":")[2])
         _reply_ack(inner, out["thirdparty"])
     return out
+
+
+_LAT_LON = re.compile(r"^((?:[!=]|[/@][^:]{7}|;.{9}[*_].{7}|\)[^!_]{3,9}[!_])\d\d)([\d ]{2}\.[\d ]{2})([NSns].\d{3})([\d ]{2}\.[\d ]{2})(?=[EWew])",
+                      re.S)
+
+
+def _longitude_as_latitude(tnc2: str) -> str | None:
+    """A position with digits left out in the latitude only ('4903.  N/07201.75W'): that is allowed and says the same of
+    the longitude (APRS12c ch. 6), but aprslib refuses it. The packet with the longitude's digits left out too, or None."""
+    head, sep, info = tnc2.partition(":")
+    m = _LAT_LON.match(info) if sep else None
+    if not m:
+        return None
+    lat, lon = m.group(2), m.group(4)
+    if lat.count(" ") <= lon.count(" "):
+        return None
+    lon = "".join(" " if hidden == " " else c for hidden, c in zip(lat, lon))
+    return f"{head}:{m.group(1)}{lat}{m.group(3)}{lon}{info[m.end():]}"
 
 
 _ITEM = re.compile(r"\)([^!_]{3,9})([!_])(.*)", re.S)

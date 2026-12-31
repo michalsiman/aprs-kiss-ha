@@ -35,6 +35,7 @@ import urllib.request
 from typing import Any
 
 from . import faa
+from .units import KM_PER_MI
 
 SOURCES = ("off", "local", "adsb_fi", "airplanes_live", "adsbexchange")
 ONLINE = ("adsb_fi", "airplanes_live", "adsbexchange")
@@ -53,7 +54,9 @@ ADSBX = "https://" + ADSBX_HOST + "/v2/lat/{lat:.4f}/lon/{lon:.4f}/dist/{nm}/"
 ADSBX_DOCS = "https://rapidapi.com/adsbx/api/adsbexchange-com1"
 ADSBX_TERMS = ADSBX_DOCS  # its terms are on the RapidAPI listing: personal, non-commercial use
 MAX_NM = 250  # the largest radius the online services take
-RADIUS_CHOICES_KM = (25, 50, 100, 200, 400)
+RADIUS_CHOICES_KM = (5, 10, 25, 50, 100, 200, 400)
+RADIUS_CHOICES_MI = (5, 10, 15, 30, 60, 125, 250)  # with miles: round ones of their own, kept as km
+MIN_RADIUS_KM = 5
 # where the usual receiver programs serve the file, tried in this order when only a host is given
 LOCAL_PATHS = ("/tar1090/data/aircraft.json", "/skyaware/data/aircraft.json", "/dump1090-fa/data/aircraft.json",
                "/dump1090/data/aircraft.json", "/data/aircraft.json",
@@ -238,7 +241,19 @@ def fetch_local(address: str, user_agent: str, known: str = "") -> tuple[Any, st
 
 
 def online_radius_nm(km: float) -> int:
-    return max(1, min(MAX_NM, round(km / 1.852)))
+    """The radius to ask a service for, in its whole nautical miles: rounded up, so none is missing at the edge of the
+    circle (keep_within drops those just outside it)."""
+    return max(1, min(MAX_NM, math.ceil(km / 1.852)))
+
+
+def radius_choices(miles: bool) -> tuple[float, ...]:
+    """The distances offered in Settings, in km: round ones in the user's own unit."""
+    return tuple(round(mi * KM_PER_MI, 2) for mi in RADIUS_CHOICES_MI) if miles else RADIUS_CHOICES_KM
+
+
+def radius_nearest(km: float, miles: bool) -> float:
+    """A saved distance as the nearest of the choices (100 km from an older version, now with miles: 60 mi)."""
+    return min(radius_choices(miles), key=lambda choice: abs(choice - km))
 
 
 def fetch_adsbfi(lat: float, lon: float, radius_km: float, user_agent: str) -> Any:

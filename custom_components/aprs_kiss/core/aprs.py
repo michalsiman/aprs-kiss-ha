@@ -209,9 +209,20 @@ MAX_MESSAGE_PARTS = 5
 def message_parts(text: str, limit: int = MAX_MESSAGE_TEXT, max_parts: int = MAX_MESSAGE_PARTS) -> list[str]:
     """A text longer than one APRS message as several, each ending " 1/3", " 2/3", … (split between
     words where it can). A short text is one message, as it is. Too long: cut after max_parts."""
+    return _split_message(text, limit, max_parts)[0]
+
+
+def message_overflow(text: str, limit: int = MAX_MESSAGE_TEXT, max_parts: int = MAX_MESSAGE_PARTS) -> int:
+    """How many characters at the end of a text do not fit into its messages (0: all of it goes). Not a fixed
+    length: splitting between words leaves some messages shorter."""
+    return len(_split_message(text, limit, max_parts)[1])
+
+
+def _split_message(text: str, limit: int, max_parts: int) -> tuple[list[str], str]:
+    """The messages of a text, and what of it is left over."""
     text = " ".join(text.split())
     if len(text) <= limit:
-        return [text] if text else []
+        return ([text] if text else []), ""
     for n in range(2, max_parts + 1):
         room = limit - len(f" {n}/{n}")
         parts, rest = [], text
@@ -224,8 +235,8 @@ def message_parts(text: str, limit: int = MAX_MESSAGE_TEXT, max_parts: int = MAX
             parts.append(rest[:cut].strip())
             rest = rest[cut:].strip()
         if not rest or n == max_parts:
-            return [f"{p} {i}/{len(parts)}" for i, p in enumerate(parts, 1)]
-    return []
+            return [f"{p} {i}/{len(parts)}" for i, p in enumerate(parts, 1)], rest
+    return [], text
 
 
 # ─── Mic-E: the position packed into the destination address (shorter on air) ─────

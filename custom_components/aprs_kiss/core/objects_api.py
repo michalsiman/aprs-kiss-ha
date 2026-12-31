@@ -570,8 +570,9 @@ def openapi() -> dict[str, Any]:
                                            "default": "both"},
                                    "path": {"type": ["string", "array"], "examples": ["OK0DIG,WIDE2-1"]},
                                    "ack": {"type": "boolean", "default": True,
-                                           "description": "repeated until acknowledged"}}}}}},
-                "responses": {"200": {"description": "sent"}, "400": error, "403": error, "429": error,
+                                           "description": "repeated until acknowledged; one such message at a time "
+                                                          "to a station"}}}}}},
+                "responses": {"200": {"description": "sent, or waiting for its turn (queued: true)"}, "400": error, "403": error, "429": error,
                               "503": error}}},
             "/objects": {"get": {"summary": "All our objects", "responses": {"200": {
                 "description": "a list", "content": {"application/json": {"schema": {

@@ -103,8 +103,10 @@ def _fold(text: str) -> str:
 
 
 def same(a: dict[str, Any], b: dict[str, Any], window: float = SAME_SECONDS) -> bool:
+    """One message: ours may have been sent long after it was written ("last_tx": queued, or sent again later)."""
     return (a["direction"] == b["direction"] and party(a) == party(b)
-            and abs(a.get("time", 0) - b.get("time", 0)) <= window and _fold(a["text"]) == _fold(b["text"]))
+            and a.get("time", 0) - (b.get("last_tx") or b.get("time", 0)) <= window
+            and b.get("time", 0) - (a.get("last_tx") or a.get("time", 0)) <= window and _fold(a["text"]) == _fold(b["text"]))
 
 
 def to_message(entry: dict[str, Any], me: str, own: Iterable[str]) -> dict[str, Any] | None:

@@ -62,7 +62,7 @@ from . import telemetry
 from . import units, wl2k
 from .wl2k import telnet as wl2k_telnet
 from .geotext import position_to_locator
-from .station import Station, StationConfig, TransmitRefused
+from .station import OutgoingMessage, Station, StationConfig, TransmitRefused
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -82,6 +82,7 @@ OTA_LINES = 300
 OTA_DUPLICATE_SECONDS = 120  # the bot's answer heard by radio and over the internet: once
 TERMINAL_LINES = 2000
 MESSAGE_HISTORY = 500
+QUERY_HISTORY = 100  # of those, queries we got and our automatic replies: they never push the real messages out
 CHAT_LINES = 500
 CHAT_DUPLICATE_SECONDS = 30
 # aprs.fi history: asked by itself (at the start, back on screen, Messages opened) no sooner than this after the
@@ -92,6 +93,7 @@ APRSFI_LONGEST = 60 * 60
 # one that another iGate relayed from the internet does not (http://www.aprs-is.net/IGateDetails.aspx).
 LOCAL_SECONDS = 1800
 SAVE_DELAY = 5.0
+HEARD_AGAIN_MAX_SECONDS = 86400  # retry on heard: no older messages from before a restart, however long the setting
 HEARD_SAVE_SECONDS = 300  # the stations heard are saved this often (and at the stop)
 # First character of an APRS information field (APRS 1.0.1, data type identifiers).
 APRS_TYPES = set("!=/@;)`':>?<$_{}*#")
@@ -325,9 +327,14 @@ class Engine:
         self.station.on_object = self._object_heard
         self.station.ascii_messages = conf.message_ascii
         self.station.retry_delays = conf.retry_delays()
+        self.station.retry_heard_seconds = (conf.msg_retry_heard_minutes * 60 or math.inf) if conf.msg_retry_heard else 0
         self.station.groups = frozenset(conf.groups())
         self.station.on_acked = self._message_acked
         self.station.on_failed = self._message_failed
+        self.station.on_settled = self._message_settled
+        self.station.on_later_try = self._message_sent_later
+        self.station.tnc_ready = lambda: self.connection.connected
+        self.station.is_ready = lambda: bool(self.aprsis and self.aprsis.connected and self.aprsis.verified)
         self.kiss_server: kissserver.KissServer | None = None
         if conf.kiss_server in ("rx", "full"):
             self.kiss_server = kissserver.KissServer(conf.kiss_server, int(conf.kiss_server_port),
@@ -834,6 +841,8 @@ class Engine:
                     self.thursday.append({"time": m.get("time", 0), "from": m.get("from", ""), "kind": "in",
                                           "text": thursday.strip_prefix(m.get("text", "")), "via": m.get("via")})
                 else:
+                    if m.pop("pending", None) and m.get("msg_no"):
+                        self._left_waiting(m)
                     self.messages.append(m)
             if len(self.thursday) > 1:
                 ordered = sorted(self.thursday, key=lambda e: e.get("time", 0))
@@ -870,6 +879,7 @@ class Engine:
                 if not (e.get("off") and e.get("next") is None):  # an off one is not on the map, or it is another's
                     self._note_object(e, "is")
             self._loaded = True
+            self._listen_for_failed()
         self.running = True
         self._spawn(self._heard_save_loop())
         self._spawn(self._silent_loop())
@@ -996,7 +1006,7 @@ class Engine:
         """Apply new settings: stop, rebuild, start again. History and the Transmit switch stay, also when the
         callsign changes (another profile, another SSID): on stays on, off stays off."""
         tx = self.station.tx_enabled and config.configured
-        heard = self.station.heard
+        heard, before = self.station.heard, self.station
         await self.stop()
         asked = ("adsb_source", "adsb_receiver", "adsb_key", "adsb_adsbx_key")
         if any(getattr(config, k) != getattr(self.config, k) for k in asked):
@@ -1005,6 +1015,11 @@ class Engine:
         self._build(tx_enabled=tx)
         self.station.heard = heard  # the stations heard stay on the map and in the list
         await self.start()
+        if before.me == self.station.me and not self.exclusive_mode:
+            self.station.carry_on(before)
+        else:
+            before.give_up()
+        self._listen_for_failed()
 
     async def switch_link(self, config: Config, link: str) -> None:
         """New settings in which only this link was switched on or off ("tnc", "is", "gps"; the top bar): the others
@@ -1084,8 +1099,45 @@ class Engine:
             self._save_handle = None
         await asyncio.to_thread(save_state, self._state(), self._folder)
 
+    def _messages_state(self) -> list[dict[str, Any]]:
+        """The messages as saved: ours still waiting for an ack say so ("pending"), and how often they were sent."""
+        waiting = {(m.msg_id, m.to.upper()): m.tries for m in self.station.outgoing.values() if m.state == "pending"}
+        return [m | {"pending": True, "tries": waiting[key]} if m["direction"] == "out"
+                and (key := (str(m.get("msg_no")), m["to"].upper())) in waiting else m for m in self.messages]
+
+    def _left_waiting(self, m: dict[str, Any]) -> None:
+        """A saved message of ours that was still repeated when the app closed: nobody knows whether it got there, so
+        it is not acknowledged (Re-TX at hand); an ack that comes late still counts."""
+        m["failed"] = True
+        via = m.get("via") if m.get("via") in STATION_VIA else "both"
+        self.station.outgoing[str(m["msg_no"])] = OutgoingMessage(
+            str(m["msg_no"]), m["to"], m.get("text", ""), m.get("time", 0), state="failed", via=via)
+
+    def _listen_for_failed(self) -> None:
+        """Retry on heard: also our messages given up before (the app was closed, or the option was off), not too long
+        after they last went out; oldest first. Not those cancelled, rejected, or given up by this very option."""
+        seconds = min(self.station.retry_heard_seconds, HEARD_AGAIN_MAX_SECONDS)
+        if not seconds or self.exclusive_mode:
+            return
+        now = time.time()
+        for m in self.messages:
+            msg_no = str(m.get("msg_no") or "")
+            left = (m.get("last_tx") or m.get("time") or 0) + seconds - now
+            if (m["direction"] != "out" or not m.get("failed") or m.get("gave_up") or left <= 0 or not msg_no
+                    or msg_no.startswith("noack") or m["from"].upper() != str(self.me).upper()):
+                continue
+            msg = self.station.outgoing.get(msg_no)
+            if msg is None:
+                self._left_waiting(m)
+                msg = self.station.outgoing[msg_no]
+            elif msg.state != "failed" or msg.to.upper() != m["to"].upper():  # its number is another message's now
+                continue
+            msg.tries = m["tries"] if isinstance(m.get("tries"), int) else msg.tries or len(self.station.retry_delays) + 1
+            m.pop("failed")
+            self.station.listen_again(msg, min(left, seconds))
+
     def _state(self) -> dict[str, Any]:
-        return {"msg_counter": self._msg_counter, "messages": list(self.messages), "thursday": list(self.thursday),
+        return {"msg_counter": self._msg_counter, "messages": self._messages_state(), "thursday": list(self.thursday),
                 "thursday_joined": self.thursday_joined, "thursday_cq": self.thursday_cq,
                 "ota": list(self.ota), "ota_state": self.ota_state.as_dict(), "ota_log": self.ota_log,
                 "ota_awards": self.ota_awards, "ota_seen": self.ota_seen, "bulletins": self.board.state(), "objects": self.objects.state(),
@@ -1784,15 +1836,38 @@ class Engine:
             return
         self._emit("query", {"from": asker, "query": query})
 
+    def _keep_query(self, item: dict[str, Any]) -> None:
+        """A query we got ("query": its kind), or our automatic reply to one ("auto": the kind it answers), among the
+        messages with that station. Nobody is told of it, and only the latest QUERY_HISTORY are kept."""
+        self.messages.append(item)
+        kept = [m for m in self.messages if m.get("query") or m.get("auto")]
+        for old in kept[:-QUERY_HISTORY]:
+            self.messages.remove(old)
+        self._schedule_save()
+        self._emit("aprs_message", {"message": item})
+
     async def _answer_directed(self, message: dict[str, Any], kind: str) -> None:
         """A query sent to us as a message: answered the way it came (radio or internet), not too often."""
         asker = message["from"]
         internet = message.get("via") == "internet"
         if self.exclusive_mode or (not internet and not self.station.tx_enabled):
             return
-        if not self.query_limiter.allow(asker, kind, time.time()):
+        via, now = "internet" if internet else "radio", time.time()
+        ours: list[Any] = []  # what one packet each goes out for
+        heard = None
+        if kind == "objects":  # on the air now, and meant for the way the query came; the longest not sent first
+            ours = sorted((e for e in self.objects.on() if e.get("on_air") and e.get("via", "both") in ("both", via)),
+                          key=lambda e: e.get("last_sent") or 0)
+        elif kind == "messages":
+            ours = [m for m in self.station.undelivered(asker, now) if m.via in ("both", via)]
+        elif kind == "heard":
+            call = queries.asked_call(message.get("text", "")) or ""
+            heard = queries.heard_answer(call, self.station.heard.get(call), now)
+        if (kind in ("objects", "messages") and not ours) or (kind == "heard" and not heard):
+            return  # nothing to say: no answer (APRS 1.2 ch. 15)
+        if not self.query_limiter.allow(asker, kind, now):
             return
-        via = "internet" if internet else "radio"
+        text, sent = "", []  # what the reply said; the objects or messages that really went out
         try:
             if kind == "position":
                 position = self.my_position()
@@ -1800,21 +1875,59 @@ class Engine:
                     return
                 await self._send_own_position(*position, rf=not internet, to_is=internet)
             elif kind == "status":
-                await self.station.send_info(aprs_build.status(self.config.comment or f"aprs-kiss {VERSION}"),
-                                             rf=not internet, to_is=internet)
-            elif kind == "direct":
-                await self.station.send_message(asker, queries.directs(self.station.heard, time.time()),
-                                                want_ack=False, via=via)
-            elif kind == "version":
-                await self.station.send_message(asker, queries.version(VERSION_LABEL), want_ack=False, via=via)
-            else:  # trace: the route the query came by, as its header says ("N0CALL>APRS,DIGI*,WIDE2*")
-                head = (message.get("raw") or "").partition(":")[0]
-                route = head if ">" in head else queries.trace(asker, "APRS", list(message.get("path") or []))
-                await self.station.send_message(asker, route[:67], want_ack=False, via=via)
+                text = self.config.comment or f"aprs-kiss {VERSION}"
+                await self.station.send_info(aprs_build.status(text), rf=not internet, to_is=internet)
+            elif kind in ("objects", "messages"):
+                await self._answer_each(kind, ours[:queries.MAX_PACKETS], via, sent)
+            else:
+                if kind == "direct":
+                    text = queries.directs(self.station.heard, time.time())
+                elif kind == "heard":
+                    text = heard
+                elif kind == "version":
+                    text = queries.version(VERSION_LABEL)
+                else:  # trace: the route the query came by, as its header says ("N0CALL>APRS,DIGI*,WIDE2*")
+                    head = (message.get("raw") or "").partition(":")[0]
+                    text = head if ">" in head else queries.trace(asker, "APRS", list(message.get("path") or []))
+                text = text[:67]
+                await self.station.send_message(asker, text, want_ack=False, via=via)
         except (TransmitRefused, ConnectionError) as err:
             _LOGGER.debug("Query from %s not answered: %s", asker, err)
-            return
+            if not sent:  # of several packets the first ones may be out
+                return
+        reply: dict[str, Any] = {"direction": "out", "from": str(self.me), "to": asker, "text": text,
+                                 "time": time.time(), "via": via, "auto": kind}
+        if kind in ("objects", "messages"):
+            if not sent:
+                return
+            reply["text"] = ", ".join(e["name"] for e in sent) if kind == "objects" else ""
+            reply["count"] = len(sent)
+        self._keep_query(reply)
         self._emit("query", {"from": asker, "query": kind})
+
+    async def _answer_each(self, kind: str, ours: list[Any], via: str, sent: list[Any]) -> None:
+        """Our objects, or our messages the asker has not got: a packet each, with a pause between them. One switched
+        off, taken over or acknowledged meanwhile is left out; `sent` gets those that went out."""
+        for i, one in enumerate(ours):
+            if i:
+                await asyncio.sleep(queries.PACKET_GAP_SECONDS)
+                if not self.query_limiter.more(time.time()):
+                    return
+            if kind == "messages":
+                if one.state in ("pending", "failed"):
+                    await self.station.send_copy(one, via)
+                    sent.append(one)
+            elif any(e is one for e in self.objects.on()) and one.get("on_air"):
+                wx = None
+                if one.get("wx_file"):
+                    try:
+                        wx = one["wx_last"] = wxnow.read(one["wx_file"])
+                    except ValueError as err:  # the file not updated: nothing true to say
+                        _LOGGER.debug("?APRSO without %s: %s", one["name"], err)
+                        continue
+                await self.station.send_info(objects_mod.entry_info(one, wx=wx), rf=via == "radio",
+                                             to_is=via == "internet")
+                sent.append(one)
 
     async def send_query(self, query: str) -> None:
         """A general query of ours (?APRS?, ?IGATE?) by radio: every station around that knows it answers."""
@@ -1876,7 +1989,10 @@ class Engine:
             self._emit("aprs_message", {"message": item})
             return
         kind = queries.directed(message.get("text", ""))
-        if kind and self.config.answer_queries:  # a question for the station, not for the operator
+        if kind and self.config.answer_queries:  # a question for the station: in Messages to see, not to be told of
+            self._keep_query({"direction": "in", "from": message["from"], "to": str(self.me),
+                              "text": message["text"].strip(), "time": message["received_at"],
+                              "via": message.get("via"), "query": kind, **self._distance_to(message["from"])})
             self._spawn(self._answer_directed(message, kind))
             return
         if ota.is_bot(message["from"]):
@@ -2671,8 +2787,10 @@ class Engine:
         return (m.get("group") or (m["from"] if m["direction"] == "in" else m["to"])).upper()
 
     def delete_conversation(self, call: str) -> int:
-        """Forget all messages with this station or group (in and out); how many went."""
+        """Forget all messages with this station or group (in and out); how many went. Ours still waiting are not
+        sent any more: nobody could see or cancel them."""
         call = call.upper()
+        self.station.cancel_pending(call)
         keep = [m for m in self.messages if self.party(m) != call]
         gone = len(self.messages) - len(keep)
         self.messages = deque(keep, maxlen=MESSAGE_HISTORY)
@@ -2685,6 +2803,16 @@ class Engine:
     def message_state(self, msg_no: str | None) -> str | None:
         msg = self.station.outgoing.get(str(msg_no)) if msg_no else None
         return msg.shown_state if msg else None
+
+    def message_queued(self, msg_no: str | None) -> bool:
+        """One of our messages not sent yet: an earlier one to the same station still waits for its ack."""
+        msg = self.station.outgoing.get(str(msg_no)) if msg_no else None
+        return bool(msg and msg.queued and msg.state == "pending")
+
+    def message_blocked(self, msg_no: str | None) -> str:
+        """Why one of our waiting messages is on hold: its next try cannot go out; empty: it is not."""
+        msg = self.station.outgoing.get(str(msg_no)) if msg_no else None
+        return msg.blocked if msg and msg.state == "pending" else ""
 
     def pending_count(self, call: str) -> int:
         """How many of our messages to this station are still repeated, waiting for an ack."""
@@ -2699,8 +2827,8 @@ class Engine:
         return bool(msg_no) and self.station.cancel(str(msg_no))
 
     async def resend_message(self, item: dict[str, Any]) -> dict[str, Any]:
-        """Re-TX one of our messages: with its own message number, the same way it went, repeated until
-        acknowledged. A station that got it before (only its ack was lost) sees a duplicate and acknowledges it
+        """Re-TX one of our messages, or start one still waiting over: with its own message number, the same way it
+        went, its tries from the first one again. A station that got it before (only its ack was lost) sees a duplicate and acknowledges it
         again. A message sent without a number (a query) simply goes once more."""
         if item.get("direction") != "out":
             raise ValueError("Only our own messages are sent again")
@@ -2710,10 +2838,39 @@ class Engine:
         if not msg_no or msg_no.startswith("noack"):
             return await self.send_aprs_message(item["to"], item["text"], via=via)
         msg = await self.station.resend(msg_no, item["to"], item["text"], via=via)
-        if item.pop("failed", None):
-            self._schedule_save()
+        for key in ("failed", "gave_up", "state"):
+            item.pop(key, None)
+        self._schedule_save()
         self._emit("update", {})
         return msg.as_dict()
+
+    def set_message_via(self, item: dict[str, Any], via: str) -> None:
+        """Another way ("radio", "internet", "both") for one of our messages: its next try, or a Re-TX, goes by it."""
+        if item.get("direction") != "out" or via not in STATION_VIA:
+            raise ValueError("Only our own messages, by radio, internet or both")
+        item["via"] = via
+        msg = self.station.outgoing.get(str(item.get("msg_no") or ""))
+        if msg and msg.to.upper() == item["to"].upper():
+            self.station.set_via(msg, via)
+        self._schedule_save()
+        self._emit("update", {})
+
+    def _message_sent_later(self, msg: OutgoingMessage) -> None:
+        """When it last went out, kept with the message: its copy at aprs.fi may be from then."""
+        item = self._sent_item(msg.msg_id, msg.to)
+        if item is not None:
+            item["last_tx"] = time.time()
+            self._schedule_save()
+
+    def _message_settled(self, msg: OutgoingMessage) -> None:
+        """No longer waiting for its ack: how it ended is kept on the saved message, to be shown after a restart too
+        (one not acknowledged has "failed")."""
+        item = self._sent_item(msg.msg_id, msg.to)
+        if item is not None:
+            item.pop("state", None)
+            if msg.state in ("acked", "rejected", "cancelled"):
+                item["state"] = msg.state
+        self._schedule_save()
 
     def _sent_item(self, msg_id: str, to: str) -> dict[str, Any] | None:
         """Our saved message (in self.messages) with this number to this station, the latest one."""
@@ -2731,7 +2888,9 @@ class Engine:
         Re-TX at hand) after a restart too."""
         item = self._sent_item(msg.msg_id, msg.to)
         if item is not None:
-            item["failed"] = True
+            item["failed"], item["tries"] = True, msg.tries
+            if msg.expired:  # not once more after a restart
+                item["gave_up"] = True
             self._schedule_save()
         self._emit("update", {})
 
@@ -2819,7 +2978,8 @@ class Engine:
         request's worth. Not the automatic services: they answer everybody, and ours would drown among that."""
         services = {s.call.upper() for s in SERVICES}
         calls: list[str] = []
-        for m in sorted([*self.messages, *found], key=lambda m: -m.get("time", 0)):
+        talked = [m for m in self.messages if not (m.get("query") or m.get("auto"))]  # a query is no conversation
+        for m in sorted([*talked, *found], key=lambda m: -m.get("time", 0)):
             call = aprsfi.party(m)
             if call not in own and call not in services and call != skip and call not in calls:
                 calls.append(call)

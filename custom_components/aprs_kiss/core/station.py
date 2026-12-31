@@ -28,6 +28,8 @@ DUPLICATE_SECONDS = 30
 MESSAGE_DUPLICATE_SECONDS = 600
 # Outgoing message retries until an ack: seconds after the previous try.
 RETRY_DELAYS = (30, 60, 120, 240)
+HOLD_CHECK_SECONDS = 2  # a message that could not go out: how often to look whether it can now
+HOLD_AGAIN_SECONDS = 10  # refused although nothing seems to be in the way: tried again after this
 # Transmit limits: at least this gap between frames, at most this many per 10 minutes.
 MIN_TX_GAP = 3.0
 MAX_TX_PER_10_MIN = 30
@@ -60,17 +62,44 @@ class OutgoingMessage:
     via: str = "both"  # radio, internet or both
     digipeated_by: str = ""  # the digipeater heard repeating it (before the ack): it is on its way
     path: list[str] | None = None  # by radio over these digipeaters, not the configured path
-    round: int = 0  # bumped by a re-TX: an older retry loop of this message then stops without a word
+    round: int = 0  # bumped when it starts over: an older retry loop of this message then stops without a word
+    attempt: int = 0  # which try of the schedule it is at
+    delays: tuple[int, ...] = ()  # the schedule: seconds between its tries, as set when it started
+    queued: bool = False  # not sent yet: an earlier message to the same station still waits for its ack
+    blocked: str = ""  # its next try is due but cannot go out, and why: tx_off, limit, no_is, no_tnc
+    listening: bool = False  # all its tries used up, sent once more whenever the station is heard (retry_heard_seconds)
+    listen_from: float = 0  # … heard after this (time.monotonic()); the gap doubles with each such try
+    listen_until: float = 0  # … and given up then
+    heard: bool = False  # … it was: the next try is due
+    heard_tries: int = 0
+    expired: bool = False  # given up because the station was not heard (or never acknowledged) in all that time
+    next_at: float | None = None  # when the next try goes, or it is given up (time.monotonic())
 
     def as_dict(self) -> dict[str, Any]:
         return {"id": self.msg_id, "to": self.to, "text": self.text, "state": self.state,
                 "tries": self.tries, "created": self.created, "acked_at": self.acked_at, "via": self.via,
-                "digipeated_by": self.digipeated_by}
+                "digipeated_by": self.digipeated_by, "attempt": self.attempt, "attempts": self.attempts,
+                "next_in": self.next_in, "blocked": self.blocked, "queued": self.queued,
+                "listening": self.listening and self.state == "pending"}
+
+    @property
+    def attempts(self) -> int:
+        """How many tries the schedule has: the first one and one after each wait."""
+        return len(self.delays) + 1 if self.delays else 0
+
+    @property
+    def next_in(self) -> float | None:
+        """Seconds to the next try (after the last one: to giving up); None when nothing more is coming, it is on
+        hold (blocked), or waits until the station is heard."""
+        if self.state != "pending" or self.next_at is None or self.blocked or self.listening:
+            return None
+        return max(0.0, self.next_at - time.monotonic())
 
     @property
     def shown_state(self) -> str:
-        """What the user sees: pending splits into sent (nothing heard yet) and digipeated (a digipeater repeated it)."""
-        if self.state == "pending":
+        """What the user sees: pending splits into not sent yet (pending), sent (nothing heard yet) and digipeated
+        (a digipeater repeated it)."""
+        if self.state == "pending" and self.tries:
             return "digipeated" if self.digipeated_by else "sent"
         return self.state
 
@@ -80,7 +109,11 @@ VIA = {"radio": {"rf": True, "to_is": False}, "internet": {"rf": False, "to_is":
 
 
 class TransmitRefused(Exception):
-    """Transmitting is switched off or the limit was reached."""
+    """Transmitting is switched off or the limit was reached; `code` says which, where the app shows it."""
+
+    def __init__(self, text: str = "", code: str = "tx_off") -> None:
+        super().__init__(text)
+        self.code = code
 
 
 class Station:
@@ -123,11 +156,17 @@ class Station:
         # the packet on_heard is called for: the way it came (lastheard.snapshot), for the last-heard box
         self.heard_now: dict[str, Any] = {}
         self.heard: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        self.retry_heard_seconds: float = 0  # after the last try: once more whenever the station is heard, this long
         self.outgoing: OrderedDict[str, OutgoingMessage] = OrderedDict()
+        self._starting: set[str] = set()  # stations a message is just being sent to for the first time
         # the new message number format (APRS 1.2 ch. 14): per station, the latest message number it sent us in
         # that format – the "AA" (free ack) put on our next message to it, at the moment it is transmitted
         self.reply_acks: dict[str, str] = {}
         self.on_failed: Callable[[OutgoingMessage], None] | None = None  # never acknowledged, retries used up
+        self.tnc_ready: Callable[[], bool] = lambda: True  # the radio is there
+        self.is_ready: Callable[[], bool] = lambda: self.send_is is not None  # APRS-IS takes our packets
+        self.on_later_try: Callable[[OutgoingMessage], None] | None = None  # a message sent (again), not as it was written
+        self.on_settled: Callable[[OutgoingMessage], None] | None = None  # a message is no longer waiting, whatever the reason
         self.last_packet: dict[str, Any] | None = None
         self.last_message: dict[str, Any] | None = None
         self.stats = {"received": 0, "duplicates": 0, "decode_errors": 0, "sent": 0,
@@ -175,6 +214,7 @@ class Station:
         packet["received_at"] = now
         self.last_packet = packet
         self._remember_station(packet, now)
+        self._heard_from(packet, "radio")
         self._on_packet(packet)
         if packet.get("format") == "message" and self._for_me(packet.get("addresse")):
             self._handle_message(packet, now, via_is=False)
@@ -186,6 +226,7 @@ class Station:
             # map and a message for us is ours: the ack goes back by radio for the iGate to pass on.
             inner = {**inner, "gated_by": str(frame.source), "received_at": now}
             self._remember_station(inner, now)
+            self._heard_from(inner, "radio")
             if inner.get("format") == "message" and self._for_me(inner.get("addresse")):
                 self._handle_message(inner, now, via_is=False)
             elif inner.get("format") == "message" and (group := self._group_of(inner.get("addresse"))):
@@ -197,6 +238,7 @@ class Station:
         Other packets only add the sender to the stations heard, marked as heard over the internet."""
         now = time.time()
         packet.setdefault("path", ["TCPIP"])
+        self._heard_from(packet, "internet")
         if packet.get("from") and packet.get("format") != "message":
             self._remember_station(packet, now, via="is")
             self._on_update()
@@ -209,6 +251,16 @@ class Station:
         self._handle_message(packet, now, via_is=True)
         self._on_update()
         return True
+
+    def _heard_from(self, packet: dict[str, Any], via: str) -> None:
+        """A station heard this way: our message to it that ran out of tries is due once more, if it goes this way."""
+        call = str(packet.get("from") or "").strip().upper()
+        if packet.get("garbled"):
+            return
+        for msg in self.outgoing.values():
+            if (msg.listening and not msg.queued and msg.state == "pending" and msg.to.upper() == call and msg.via in (via, "both")
+                    and time.monotonic() >= msg.listen_from):
+                msg.heard = True
 
     def remember_own(self, packet: dict[str, Any], via: str = "rf") -> None:
         """One of our own packets (an object we sent) noted like a heard one: it shows on the map and in the list."""
@@ -270,6 +322,7 @@ class Station:
                 entry.pop("gated_by", None)
                 if not owner:
                     entry["last_own_rf"] = now  # its own transmission, directly or over digipeaters
+                    queries.note_heard(entry, now)
         if not owner:  # an object: the device is its owner's, not the place's
             device = deviceid.from_raw(packet.get("raw") or "")
             if device:
@@ -293,6 +346,11 @@ class Station:
             else:
                 entry.pop("area", None)
         if packet.get("latitude") is not None and packet.get("longitude") is not None:
+            # how much of it was left out on purpose (1–4, APRS12c ch. 6: a circle on the map); an exact one ends that
+            if packet.get("posambiguity"):
+                entry["posambiguity"] = packet["posambiguity"]
+            else:
+                entry.pop("posambiguity", None)
             _track(entry, now, packet["latitude"], packet["longitude"])
             # where it would be now (the map's dead reckoning): only from a position that says it moves
             dr = deadreckon.fix(packet, now)
@@ -419,6 +477,7 @@ class Station:
         msg.acked_at = now
         if msg.state == "acked" and self.on_acked:
             self.on_acked(msg)
+        self._settled(msg)
         _LOGGER.debug("Message %s to %s %s", msg.msg_id, msg.to, msg.state)
 
     def _handle_group_message(self, packet: dict[str, Any], group: str, now: float, via_is: bool = False) -> None:
@@ -446,11 +505,14 @@ class Station:
 
     # ─── transmit ─────────────────────────────────────────────────────────
 
-    def _check_limit(self, now: float) -> None:
+    def _limit_reached(self, now: float) -> bool:
         while self._tx_times and now - self._tx_times[0] > 600:
             self._tx_times.popleft()
-        if len(self._tx_times) >= MAX_TX_PER_10_MIN:
-            raise TransmitRefused(f"Transmit limit reached ({MAX_TX_PER_10_MIN} frames per 10 minutes)")
+        return len(self._tx_times) >= MAX_TX_PER_10_MIN
+
+    def _check_limit(self, now: float) -> None:
+        if self._limit_reached(now):
+            raise TransmitRefused(f"Transmit limit reached ({MAX_TX_PER_10_MIN} frames per 10 minutes)", "limit")
 
     async def send_info(self, info: str, rf: bool = True, to_is: bool = True, dest: str | None = None,
                         path: list[str] | None = None) -> None:
@@ -476,7 +538,8 @@ class Station:
                 self._on_update()
                 return
             self.stats["refused"] += 1
-            raise TransmitRefused("Transmitting is switched off" if rf else "APRS-IS is not connected")
+            raise (TransmitRefused("Transmitting is switched off") if rf
+                   else TransmitRefused("APRS-IS is not connected", "no_is"))
         async with self._tx_lock:
             now = time.monotonic()
             self._check_limit(now)
@@ -510,7 +573,8 @@ class Station:
 
     async def send_message(self, to: str, text: str, want_ack: bool = True, via: str = "both",
                            path: list[str] | None = None) -> OutgoingMessage:
-        """Send a message; with an id it is repeated until the recipient acknowledges it.
+        """Send a message; with an id it is repeated until the recipient acknowledges it. One such message at a time to
+        a station, so they arrive in order: while an earlier one waits for its ack, this one is queued.
         `via`: "radio" (RF only), "internet" (APRS-IS only) or "both"; `path`: by radio over these digipeaters."""
         if via not in VIA:
             raise ValueError(f"via must be one of {', '.join(VIA)}")
@@ -527,16 +591,66 @@ class Station:
             text = aprs.plain_ascii(text)
         msg = OutgoingMessage(msg_id or f"noack-{time.time():.0f}", to, aprs.clean_text(text, aprs.MAX_MESSAGE_TEXT), time.time(), via=via,
                               path=path)
-        await self.send_info(self._message_info(msg) if want_ack else aprs.message(to, msg.text, None),
-                             **VIA[via], path=path)
-        msg.tries = 1
-        if want_ack:
-            self._keep_outgoing(msg)
-            self._spawn(self._retry(msg, msg.round))
+        if not want_ack:
+            await self.send_info(aprs.message(to, msg.text, None), **VIA[via], path=path)
+            msg.tries, msg.state = 1, "sent"
+        elif self._in_flight(msg):
+            self._queue(msg)
         else:
-            msg.state = "sent"
+            await self._first_try(msg)
+            msg.tries = 1
+            self._keep_outgoing(msg)
+            self._begin(msg)
         self._on_update()
         return msg
+
+    def _in_flight(self, msg: OutgoingMessage) -> bool:
+        """Another message to the same station was sent and waits for its ack (or is just being sent)."""
+        return msg.to.upper() in self._starting or any(m is not msg and not m.queued for m in self.pending(msg.to))
+
+    def _queue(self, msg: OutgoingMessage) -> None:
+        """Sent once the messages to this station before it are settled (see _next)."""
+        msg.state, msg.queued, msg.digipeated_by, msg.blocked = "pending", True, "", ""
+        msg.tries, msg.attempt, msg.next_at, msg.round = 0, 0, None, msg.round + 1
+        msg.listening, msg.heard, msg.heard_tries = False, False, 0
+        msg.delays = tuple(self.retry_delays or RETRY_DELAYS)
+        self._keep_outgoing(msg)
+
+    async def _first_try(self, msg: OutgoingMessage) -> None:
+        """Send it now; others to the same station are queued meanwhile. Refused: raises, and the next one goes."""
+        to = msg.to.upper()
+        self._starting.add(to)
+        try:
+            await self.send_info(self._message_info(msg), **VIA[msg.via], path=msg.path)
+        except BaseException:
+            self._starting.discard(to)
+            self._next(to)
+            raise
+        self._starting.discard(to)
+
+    def listen_again(self, msg: OutgoingMessage, seconds: float) -> None:
+        """A message given up before (the app was closed, or retrying on heard was off): once more when its station is
+        heard within this time; several to one station one after another, as ever."""
+        now = time.monotonic()
+        msg.state, msg.blocked, msg.heard, msg.expired = "pending", "", False, False
+        msg.delays = tuple(self.retry_delays or RETRY_DELAYS)
+        msg.attempt, msg.next_at, msg.round = msg.attempts, now, msg.round + 1
+        msg.listening, msg.listen_from, msg.listen_until = True, now, now + seconds
+        msg.queued = self._in_flight(msg)
+        self._keep_outgoing(msg)
+        if not msg.queued:
+            self._spawn(self._retry(msg, msg.round))
+
+    def _next(self, to: str, there: bool = False) -> None:
+        """The oldest queued message to this station goes, unless one before it still waits for its ack. `there`: the
+        station has just answered, so one that waited to hear it need not wait."""
+        waiting = self.pending(to)
+        if not waiting or to.upper() in self._starting or any(not m.queued for m in waiting):
+            return
+        msg = waiting[0]
+        msg.queued, msg.next_at, msg.round = False, time.monotonic(), msg.round + 1
+        msg.heard = there and msg.listening and msg.next_at < msg.listen_until
+        self._spawn(self._retry(msg, msg.round))
 
     def _message_info(self, msg: OutgoingMessage) -> str:
         """The packet of one of our messages as it goes now: "{MM}AA", AA the latest number that station sent us
@@ -546,27 +660,48 @@ class Station:
     def _keep_outgoing(self, msg: OutgoingMessage) -> None:
         self.outgoing[msg.msg_id] = msg
         self.outgoing.move_to_end(msg.msg_id)
-        while len(self.outgoing) > 50:
-            self.outgoing.popitem(last=False)
+        while len(self.outgoing) > 50:  # the oldest goes, one still waiting only when all are
+            del self.outgoing[next((i for i, m in self.outgoing.items() if m.state != "pending"), next(iter(self.outgoing)))]
 
     async def resend(self, msg_id: str, to: str, text: str, via: str = "both") -> OutgoingMessage:
         """Re-TX one of our messages with its own number (a station that has it already only acknowledges it
-        again), and repeat it until acknowledged as a new message would be. Known still (sent in this run) or
-        not (after a restart: as it was saved)."""
+        again) and start its tries over, as if it had not been sent yet: now, then the whole schedule. One still
+        waiting for its ack too. Known still (sent in this run) or not (after a restart: as it was saved). While
+        another message to that station waits for its ack, it is queued."""
         if via not in VIA:
             via = "both"
         msg = self.outgoing.get(str(msg_id))
         if msg is None or msg.to.upper() != to.upper():
             msg = OutgoingMessage(str(msg_id), str(Address.parse(to)), text, time.time(), via=via)
-        still_going = msg.state == "pending"  # its retry loop is still running: one more copy now, that is all
-        await self.send_info(self._message_info(msg), **VIA[msg.via], path=msg.path)
-        msg.tries += 1
+        if self._in_flight(msg):
+            if not (msg.state == "pending" and msg.queued):  # else it keeps its place
+                self._queue(msg)
+            self._on_update()
+            return msg
+        before = msg.state
+        await self._first_try(msg)  # refused: all stays as it was
         self._keep_outgoing(msg)
-        if not still_going:
-            msg.state, msg.digipeated_by, msg.round = "pending", "", msg.round + 1
-            self._spawn(self._retry(msg, msg.round))
+        if msg.state in (before, "failed"):  # not acknowledged or cancelled while this copy waited for its turn
+            msg.state, msg.digipeated_by, msg.tries = "pending", "", 1
+            self._begin(msg)
+        self._next(msg.to)  # it was settled meanwhile
         self._on_update()
         return msg
+
+    def undelivered(self, to: str, now: float) -> list[OutgoingMessage]:
+        """Our messages to this station it has not acknowledged, oldest first: still repeated, or given up lately."""
+        to = to.strip().upper()
+        return [m for m in self.outgoing.values() if m.to.upper() == to and m.state in ("pending", "failed")
+                and now - m.created <= queries.MESSAGE_AGE_SECONDS]
+
+    async def send_copy(self, msg: OutgoingMessage, via: str) -> None:
+        """One more copy of our message, asked for by the station it is for (?APRSM): with its own number, so that its
+        ack counts; the retries go on (or stay stopped) as they were."""
+        await self.send_info(self._message_info(msg), **VIA[via], path=msg.path if via == "radio" else None)
+        msg.tries += 1
+        if self.on_later_try:  # when it last went out: aprs.fi's copy may be from now
+            self.on_later_try(msg)
+        self._on_update()
 
     def cancel(self, msg_id: str) -> bool:
         """Stop repeating one of our messages (nothing more is sent; an ack that still comes is noted). True when
@@ -575,6 +710,7 @@ class Station:
         if not msg or msg.state != "pending":
             return False
         msg.state = "cancelled"
+        self._settled(msg)
         self._on_update()
         return True
 
@@ -586,33 +722,154 @@ class Station:
     def cancel_pending(self, to: str) -> int:
         """Stop repeating all our messages to this station; how many."""
         waiting = self.pending(to)
-        for msg in waiting:
+        for msg in waiting:  # all of them first, so that no queued one goes
             msg.state = "cancelled"
+        for msg in waiting:
+            self._settled(msg)
         if waiting:
             self._on_update()
         return len(waiting)
 
+    def _begin(self, msg: OutgoingMessage) -> None:
+        """The first try is out: the waits for the others start."""
+        msg.delays = tuple(self.retry_delays or RETRY_DELAYS)
+        msg.blocked = ""
+        msg.listening, msg.heard, msg.heard_tries = False, False, 0
+        msg.attempt, msg.next_at, msg.round = 1, time.monotonic() + msg.delays[0], msg.round + 1
+        self._spawn(self._retry(msg, msg.round))
+
+    def carry_on(self, old: "Station") -> None:
+        """Our messages of the station before new settings: known still, and those waiting for their ack repeated
+        on as they were."""
+        self.outgoing, self.reply_acks = old.outgoing, old.reply_acks
+        for msg in self.outgoing.values():
+            if msg.state == "pending" and not msg.queued:
+                msg.round += 1
+                self._spawn(self._retry(msg, msg.round))
+        for msg in list(self.outgoing.values()):
+            self._next(msg.to)
+
+    def give_up(self) -> None:
+        """Nothing repeats our waiting messages any more (another callsign, another mode): not acknowledged."""
+        waiting = [m for m in self.outgoing.values() if m.state == "pending"]
+        for msg in waiting:  # all of them first, so that no queued one goes
+            msg.state = "failed"
+        for msg in waiting:
+            self._fail(msg)
+
+    def _fail(self, msg: OutgoingMessage) -> None:
+        msg.state = "failed"
+        if self.on_failed:
+            self.on_failed(msg)
+        self._settled(msg)
+
+    def _settled(self, msg: OutgoingMessage) -> None:
+        """No longer waiting, whatever the reason: the next message to that station goes."""
+        if self.on_settled:
+            self.on_settled(msg)
+        self._next(msg.to, there=msg.state in ("acked", "rejected"))
+
+    def set_via(self, msg: OutgoingMessage, via: str) -> None:
+        """Another way for one of our messages, from its next try on; one on hold goes at once if it can that way."""
+        if via not in VIA:
+            raise ValueError(f"via must be one of {', '.join(VIA)}")
+        msg.via = via
+        if msg.state == "pending" and msg.blocked:
+            msg.round += 1
+            self._spawn(self._retry(msg, msg.round))
+        self._on_update()
+
     async def _retry(self, msg: OutgoingMessage, round_: int) -> None:
-        delays = self.retry_delays or RETRY_DELAYS
-        for delay in delays:
-            await asyncio.sleep(delay)
-            if msg.state != "pending" or msg.round != round_:
+        """The rest of its schedule, from where it is; after the last try one more wait, as long as the one before, and
+        then, if wanted, once more whenever the station is heard.
+        A try that cannot go out is not counted: all holds until it can, then it goes."""
+        while True:
+            await asyncio.sleep(max(0.0, (msg.next_at or 0) - time.monotonic()))
+            if msg.state != "pending" or msg.round != round_:  # settled, or started over: the newer loop decides
+                return
+            if msg.heard and msg.blocked and time.monotonic() >= msg.listen_until:  # on hold too long
+                msg.expired = True
+                break
+            if msg.attempt >= msg.attempts and not msg.heard:
+                if await self._until_heard(msg, round_):
+                    continue
+                if msg.state != "pending" or msg.round != round_:
+                    return
                 break
             try:
                 await self.send_info(self._message_info(msg), **VIA[msg.via], path=msg.path)
-                msg.tries += 1
             except (TransmitRefused, ConnectionError) as err:
-                _LOGGER.debug("Retry of message %s not sent: %s", msg.msg_id, err)
+                if not (msg.via == "both" and self.is_ready()):  # else the internet has it, only the radio not
+                    if msg.state != "pending" or msg.round != round_:
+                        return
+                    _LOGGER.debug("Message %s on hold: %s", msg.msg_id, err)
+                    msg.blocked = getattr(err, "code", "no_tnc")
+                    self._on_update()
+                    await self._hold(msg, round_)
+                    continue
+            if msg.round != round_:
+                return
+            msg.blocked = ""
+            first = not msg.tries
+            msg.tries += 1
+            if self.on_later_try:
+                self.on_later_try(msg)
+            now = time.monotonic()
+            if msg.heard and first:  # never sent before: now its regular tries
+                msg.heard, msg.listening, msg.attempt = False, False, 1
+                msg.next_at = now + msg.delays[0]
+            elif msg.heard:
+                msg.heard, msg.heard_tries = False, msg.heard_tries + 1
+                msg.listen_from = now + msg.delays[-1] * 2 ** (msg.heard_tries - 1)
+                msg.listen_until = max(msg.listen_until, now + msg.delays[-1])  # time for its ack
+                msg.next_at = now
+            else:
+                msg.attempt += 1
+                msg.next_at = now + msg.delays[min(msg.attempt, len(msg.delays)) - 1]
             self._on_update()
-        else:
-            await asyncio.sleep(delays[-1])
-        if msg.round != round_:  # sent again meanwhile: the newer loop decides
-            return
-        if msg.state == "pending":
-            msg.state = "failed"
-            if self.on_failed:
-                self.on_failed(msg)
+        self._fail(msg)
         self._on_update()
+
+    async def _until_heard(self, msg: OutgoingMessage, round_: int) -> bool:
+        """All its tries are used up: wait until the station is heard (APRS 1.2 "message on heard"). True: it was, one
+        more try is due; False: not wanted, too long ago, or settled or started over meanwhile."""
+        now = time.monotonic()
+        if self.retry_heard_seconds and not msg.listening:
+            msg.listening, msg.listen_from, msg.listen_until = True, now, now + self.retry_heard_seconds
+            self._on_update()
+        msg.blocked = ""
+        while msg.state == "pending" and msg.round == round_:
+            if msg.heard:
+                return True
+            if not self.retry_heard_seconds:
+                return False
+            if time.monotonic() >= msg.listen_until:
+                msg.expired = True
+                return False
+            await asyncio.sleep(HOLD_CHECK_SECONDS)
+        return False
+
+    async def _hold(self, msg: OutgoingMessage, round_: int) -> None:
+        """Until nothing is in the way of this message any more (or it is settled, or started over)."""
+        if not self.why_blocked(msg.via):
+            await asyncio.sleep(HOLD_AGAIN_SECONDS)
+            return
+        while msg.state == "pending" and msg.round == round_ and (why := self.why_blocked(msg.via)):
+            if msg.heard and time.monotonic() >= msg.listen_until:
+                return
+            if why != msg.blocked:
+                msg.blocked = why
+                self._on_update()
+            await asyncio.sleep(HOLD_CHECK_SECONDS)
+
+    def why_blocked(self, via: str) -> str:
+        """What is in the way of a message going this way now (see OutgoingMessage.blocked); empty: nothing."""
+        radio = "tx_off" if not self.tx_enabled else "limit" if self._limit_reached(time.monotonic()) \
+            else "" if self.tnc_ready() else "no_tnc"
+        net = "" if self.is_ready() else "no_is"
+        if via == "both":  # one of them is enough
+            return radio and net and radio
+        return radio if via == "radio" else net
 
     async def send_position(self, lat: float, lon: float, comment: str | None = None,
                             rf: bool = True, to_is: bool = True, ambiguity: int = 0) -> None:

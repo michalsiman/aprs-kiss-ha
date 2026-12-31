@@ -11,13 +11,16 @@ Directed queries go as a message to one station:
   ?APRSD  – the stations it hears directly ("Directs= CALL CALL …")
   ?APRST, ?PING? – the route the query took to it (a message back)
   ?APRSO  – its objects           ?APRSM – messages it has waiting for the asker
-  ?APRSH CALL – whether it heard CALL (the callsign padded to nine characters)
+  ?APRSH CALL – whether it heard CALL (the callsign padded to nine characters; the spec's example has no space
+             before it, both are understood): "CALL HEARD: 1 3 . . . . . .", by radio in each of the last 8 hours
   ?APRSV – the program and its version (not in APRS 1.2, but asked by many: answered with a message)
 ?WX? is answered only by a weather station: ours is an object carrying a WXNOW.TXT file (objects.py).
 Queries (and the answers) go once, without a message number: nobody acknowledges them.
 
-Answers are limited: one per kind and asker in a few minutes, and only so many in ten minutes altogether, so a
-query can never make us talk much.
+With nothing to say (no objects, no messages, not heard) nothing goes out: "need not respond" (ch. 15).
+
+Answers are limited: one per kind and asker in a few minutes, and only so many packets in ten minutes altogether
+(objects and messages are a packet each), so a query can never make us talk much.
 """
 
 from __future__ import annotations
@@ -28,7 +31,7 @@ from typing import Any
 
 GENERAL = ("?APRS?", "?IGATE?", "?WX?")
 DIRECTED = {"?APRSP": "position", "?APRSS": "status", "?APRSD": "direct", "?APRST": "trace", "?PING?": "trace",
-            "?APRSV": "version"}
+            "?APRSV": "version", "?APRSO": "objects", "?APRSM": "messages"}
 # what the app can ask one station, in the order of its menu
 ASK = ("?APRSP", "?APRSS", "?APRSD")
 # the directed queries of APRS 1.2 ch. 15, as (query, text key), in the order of the "All queries" dialog;
@@ -47,7 +50,16 @@ QUERY_WORDS = frozenset([q for q, _key in STANDARD] + list(DIRECTED) + list(GENE
 def is_query(text: str) -> bool:
     """A message text that is a query ("?APRSP", "?APRSH N0CALL"): it goes once, with no message number."""
     words = (text or "").strip().upper().split(" ", 1)
-    return bool(words[0]) and words[0] in QUERY_WORDS
+    return bool(words[0]) and (words[0] in QUERY_WORDS or asked_call(text) is not None)
+
+
+_ASKED = re.compile(r"^\?APRSH(?: +([A-Z0-9-]{1,9})|(?=\S*\d)([A-Z0-9-]{3,9}))$")  # without a space: a callsign, no word
+
+
+def asked_call(text: str) -> str | None:
+    """The callsign a "?APRSH" asks about ("?APRSHN0CALL", as in the spec, or "?APRSH N0CALL"), or None."""
+    m = _ASKED.match((text or "").strip().upper())
+    return (m.group(1) or m.group(2)) if m else None
 
 
 def heard_call(call: str) -> str:
@@ -68,6 +80,10 @@ MAX_ANSWERS = 6  # answers in ten minutes, altogether
 GENERAL_SECONDS = 300  # a general query of ours: once in this time
 DIRECT_SECONDS = 30 * 60  # "heard directly": in this time
 DIRECTS_MAX = 67  # a message's text
+MAX_PACKETS = 4  # objects or messages in one answer
+PACKET_GAP_SECONDS = 3  # between them: room for others on the channel
+MESSAGE_AGE_SECONDS = 24 * 3600  # an older message of ours that never got there: no longer news
+HEARD_HOURS = 8  # ?APRSH
 
 _FOOTPRINT = re.compile(r"^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*$")
 
@@ -85,7 +101,10 @@ def general(text: str) -> tuple[str, tuple[float, float, float] | None] | None:
 
 
 def directed(text: str) -> str | None:
-    """A message's text as a directed query: "position", "status", "direct", "trace", or None."""
+    """A message's text as a directed query: "position", "status", "direct", "trace", "version", "objects",
+    "messages", "heard" (with a callsign: asked_call()), or None."""
+    if asked_call(text):
+        return "heard"
     word = (text or "").strip().upper().split(" ", 1)[0]
     for q, kind in DIRECTED.items():
         if word == q or (q != "?PING?" and word == q + "?"):
@@ -129,6 +148,26 @@ def directs(heard: dict[str, dict[str, Any]], now: float) -> str:
     return text
 
 
+def note_heard(entry: dict[str, Any], now: float) -> None:
+    """One packet of this station's own transmission: counted in its hour, kept as long as ?APRSH looks back."""
+    hour = int(now // 3600)
+    hours = [h for h in entry.get("rf_hours") or () if 0 <= hour - h[0] < HEARD_HOURS]
+    if hours and hours[-1][0] == hour:
+        hours[-1] = [hour, hours[-1][1] + 1]
+    else:
+        hours.append([hour, 1])
+    entry["rf_hours"] = hours
+
+
+def heard_answer(call: str, entry: dict[str, Any] | None, now: float) -> str | None:
+    """The answer to ?APRSH, "N0CALL HEARD: 1 3 2 . . 4 5 6": packets heard by radio in each of the last 8 hours
+    of the clock, this one first (the spec does not say which end is now); None: not heard."""
+    hour = int(now // 3600)
+    counts = {hour - h: n for h, n in (entry or {}).get("rf_hours") or ()}
+    row = [counts.get(ago, 0) for ago in range(HEARD_HOURS)]
+    return f"{call} HEARD: " + " ".join(str(n) if n else "." for n in row) if any(row) else None
+
+
 def version(label: str) -> str:
     """The answer to ?APRSV: the program and its version."""
     return f"APRS & Packet {label} (aprs-kiss)"
@@ -158,5 +197,13 @@ class Limiter:
         if key in self.asked or len(self.sent) >= MAX_ANSWERS:
             return False
         self.asked[key] = now
+        self.sent.append(now)
+        return True
+
+    def more(self, now: float) -> bool:
+        """Another packet of an answer already allowed: only while there is room in the ten minutes."""
+        self.sent = [t for t in self.sent if now - t < 600]
+        if len(self.sent) >= MAX_ANSWERS:
+            return False
         self.sent.append(now)
         return True
